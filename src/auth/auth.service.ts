@@ -495,10 +495,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    const role = await this.accessControlService.assertUserAccess(
-      user.email,
-      user.emailVerified,
-    );
+    const role = await this.accessControlService.assertUserAccess(user.id);
 
     return {
       userId: user.id,
@@ -551,7 +548,9 @@ export class AuthService {
       payload.challengeId,
     );
 
-    this.assertTwoFactorChallengeCanBeVerified(challenge, payload);
+    this.assertTwoFactorChallengeMatches(challenge, payload);
+    await this.accessControlService.assertUserAccess(challenge.userId);
+    this.assertTwoFactorChallengeCanBeVerified(challenge);
     this.assertTwoFactorChallengeRateLimit(challenge);
 
     const isCodeValid =
@@ -579,8 +578,6 @@ export class AuthService {
       throw new UnauthorizedException('Invalid two-factor authentication code');
     }
 
-    await this.authRepository.consumeTwoFactorChallenge(challenge.id);
-
     return this.issueAuthResponse(
       {
         sub: challenge.userId,
@@ -589,6 +586,7 @@ export class AuthService {
       },
       context,
       'User authenticated successfully.',
+      challenge.id,
     );
   }
 
@@ -600,11 +598,9 @@ export class AuthService {
       payload.challengeId,
     );
 
-    this.assertTwoFactorChallengeCanBeResent(challenge, payload);
-    await this.accessControlService.assertUserAccess(
-      challenge.user.email,
-      challenge.user.emailVerified,
-    );
+    this.assertTwoFactorChallengeMatches(challenge, payload);
+    await this.accessControlService.assertUserAccess(challenge.userId);
+    this.assertTwoFactorChallengeCanBeResent(challenge);
 
     if (payload.method === 'totp') {
       throw new UnprocessableEntityException(
@@ -612,11 +608,14 @@ export class AuthService {
       );
     }
 
-    return this.startTwoFactorChallenge({
-      userId: challenge.userId,
-      email: challenge.user.email,
-      method: payload.method,
-    });
+    return this.startTwoFactorChallenge(
+      {
+        userId: challenge.userId,
+        email: challenge.user.email,
+        method: payload.method,
+      },
+      challenge.id,
+    );
   }
 
   async loginWithGoogle(
@@ -637,10 +636,7 @@ export class AuthService {
           'Google account email no longer matches the linked account',
         );
       }
-      await this.accessControlService.assertUserAccess(
-        existingGoogleUser.email,
-        existingGoogleUser.emailVerified,
-      );
+      await this.accessControlService.assertUserAccess(existingGoogleUser.id);
       return this.completePrimaryAuthentication(existingGoogleUser, context);
     }
 
@@ -649,10 +645,7 @@ export class AuthService {
 
     if (existingEmailUser) {
       if (existingEmailUser.emailVerified) {
-        await this.accessControlService.assertUserAccess(
-          existingEmailUser.email,
-          true,
-        );
+        await this.accessControlService.assertUserAccess(existingEmailUser.id);
       } else {
         await this.accessControlService.assertRegistrationAllowed(
           normalizedEmail,
@@ -704,22 +697,10 @@ export class AuthService {
 
   async refresh(refreshToken: string): Promise<AuthTokensResult> {
     const payload = await this.verifyRefreshToken(refreshToken);
-    const session = await this.authRepository.findAuthSessionById(
-      payload.sessionId,
-    );
-
-    this.assertSessionCanBeRefreshed(session, payload.sub);
-
-    const isRefreshTokenValid = await this.verifySecret(
-      refreshToken,
-      session.refreshTokenHash,
-    );
-
-    if (!isRefreshTokenValid) {
+    const user = await this.getUserProfile(payload.sub);
+    if (!user) {
       throw new UnauthorizedException('Invalid refresh token');
     }
-
-    const user = await this.getRequiredUserProfile(payload.sub);
     if (
       this.normalizeEmail(user.email) !== this.normalizeEmail(payload.email)
     ) {
@@ -728,7 +709,25 @@ export class AuthService {
       );
     }
 
-    return this.rotateSessionTokens(session, payload, user);
+    const session = await this.authRepository.findAuthSessionById(
+      payload.sessionId,
+    );
+
+    const refreshableSession = await this.assertSessionCanBeRefreshed(
+      session,
+      payload.sub,
+    );
+
+    const isRefreshTokenValid = await this.verifySecret(
+      refreshToken,
+      refreshableSession.refreshTokenHash,
+    );
+
+    if (!isRefreshTokenValid) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    return this.rotateSessionTokens(refreshableSession, payload, user);
   }
 
   async getSessions(user: AuthenticatedUser): Promise<AuthSessionDto[]> {
@@ -778,6 +777,7 @@ export class AuthService {
     payload: Omit<TokenPayload, 'role'>,
     context: AuthRequestContext,
     message: string,
+    twoFactorChallengeId?: string,
   ): Promise<AuthTokensResult> {
     const user = await this.getRequiredUserProfile(payload.sub);
     if (
@@ -807,7 +807,20 @@ export class AuthService {
       expiresAt: new Date(Date.now() + REFRESH_TOKEN_LIFETIME),
     };
 
-    await this.authRepository.createAuthSession(sessionData);
+    const sessionCreated = await this.authRepository.createAuthSession(
+      sessionData,
+      async (transaction, now) => {
+        await this.accessControlService.assertUserAccess(
+          payload.sub,
+          transaction,
+          now,
+        );
+      },
+      twoFactorChallengeId,
+    );
+    if (!sessionCreated) {
+      throw new UnauthorizedException('Invalid two-factor token');
+    }
 
     return {
       accessToken: tokens.accessToken,
@@ -831,11 +844,24 @@ export class AuthService {
     });
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_LIFETIME);
 
-    await this.authRepository.rotateAuthSession(
+    const sessionRotated = await this.authRepository.rotateAuthSession(
       session.id,
+      payload.sub,
+      session.refreshTokenHash,
       await this.hashSecret(tokens.refreshToken),
       expiresAt,
+      async (transaction, now) => {
+        await this.accessControlService.assertUserAccess(
+          payload.sub,
+          transaction,
+          now,
+        );
+      },
     );
+    if (!sessionRotated) {
+      await this.accessControlService.assertUserAccess(payload.sub);
+      throw new UnauthorizedException('Session has been revoked');
+    }
 
     return {
       accessToken: tokens.accessToken,
@@ -977,10 +1003,7 @@ export class AuthService {
     user: AuthUserRecord,
     context: AuthRequestContext,
   ): Promise<AuthTokensResult | TwoFactorRequiredResult> {
-    await this.accessControlService.assertUserAccess(
-      user.email,
-      user.emailVerified,
-    );
+    await this.accessControlService.assertUserAccess(user.id);
     if (user.isTwoFactorEnabled) {
       return this.startTwoFactorChallenge({
         userId: user.id,
@@ -1000,11 +1023,14 @@ export class AuthService {
     );
   }
 
-  private async startTwoFactorChallenge(input: {
-    userId: string;
-    email: string;
-    method: 'email' | 'totp';
-  }): Promise<TwoFactorRequiredResult> {
+  private async startTwoFactorChallenge(
+    input: {
+      userId: string;
+      email: string;
+      method: 'email' | 'totp';
+    },
+    expectedChallengeId?: string,
+  ): Promise<TwoFactorRequiredResult> {
     if (input.method === 'totp') {
       const setup = await this.authRepository.findTotpSetupByUserId(
         input.userId,
@@ -1020,17 +1046,27 @@ export class AuthService {
     const code = this.generateTwoFactorCode();
     const challengeId = randomUUID();
 
-    await this.authRepository.consumeActiveTwoFactorChallengesByUserId(
-      input.userId,
-      input.method,
-    );
-    await this.authRepository.createTwoFactorChallenge({
-      id: challengeId,
-      userId: input.userId,
-      method: input.method,
-      codeHash: await this.hashSecret(code),
-      expiresAt: new Date(Date.now() + TWO_FACTOR_CODE_TTL_MS),
-    });
+    const challengeCreated =
+      await this.authRepository.replaceTwoFactorChallenge(
+        {
+          id: challengeId,
+          userId: input.userId,
+          method: input.method,
+          codeHash: await this.hashSecret(code),
+          expiresAt: new Date(Date.now() + TWO_FACTOR_CODE_TTL_MS),
+        },
+        async (transaction, now) => {
+          await this.accessControlService.assertUserAccess(
+            input.userId,
+            transaction,
+            now,
+          );
+        },
+        expectedChallengeId,
+      );
+    if (!challengeCreated) {
+      throw new UnauthorizedException('Invalid two-factor token');
+    }
 
     if (input.method === 'email') {
       await this.mailService.sendTwoFactorCode(input.email, code);
@@ -1095,7 +1131,7 @@ export class AuthService {
     }
   }
 
-  private assertTwoFactorChallengeCanBeVerified(
+  private assertTwoFactorChallengeMatches(
     challenge: TwoFactorChallengeRecord | null,
     payload: TwoFactorTokenPayload,
   ): asserts challenge is TwoFactorChallengeRecord {
@@ -1107,7 +1143,11 @@ export class AuthService {
     ) {
       throw new UnauthorizedException('Invalid two-factor token');
     }
+  }
 
+  private assertTwoFactorChallengeCanBeVerified(
+    challenge: TwoFactorChallengeRecord,
+  ): void {
     if (challenge.consumedAt) {
       throw new UnauthorizedException('Invalid two-factor token');
     }
@@ -1135,16 +1175,16 @@ export class AuthService {
   }
 
   private assertTwoFactorChallengeCanBeResent(
-    challenge: TwoFactorChallengeRecord | null,
-    payload: TwoFactorTokenPayload,
-  ): asserts challenge is TwoFactorChallengeRecord {
-    if (
-      !challenge ||
-      challenge.userId !== payload.sub ||
-      challenge.user.email !== payload.email ||
-      challenge.method !== payload.method
-    ) {
+    challenge: TwoFactorChallengeRecord,
+  ): void {
+    if (challenge.consumedAt) {
       throw new UnauthorizedException('Invalid two-factor token');
+    }
+
+    if (challenge.expiresAt.getTime() <= Date.now()) {
+      throw new UnauthorizedException(
+        'Two-factor authentication code has expired',
+      );
     }
   }
 
@@ -1163,21 +1203,27 @@ export class AuthService {
     }
   }
 
-  private assertSessionCanBeRefreshed(
+  private async assertSessionCanBeRefreshed(
     session: AuthSessionRecord | null,
     userId: string,
-  ): asserts session is AuthSessionRecord {
-    if (!session || session.userId !== userId) {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-
-    if (session.revokedAt) {
-      throw new UnauthorizedException('Session has been revoked');
-    }
-
-    if (session.expiresAt.getTime() <= Date.now()) {
+  ): Promise<AuthSessionRecord> {
+    if (
+      !session ||
+      session.userId !== userId ||
+      session.revokedAt ||
+      session.expiresAt.getTime() <= Date.now()
+    ) {
+      await this.accessControlService.assertUserAccess(userId);
+      if (!session || session.userId !== userId) {
+        throw new UnauthorizedException('Invalid refresh token');
+      }
+      if (session.revokedAt) {
+        throw new UnauthorizedException('Session has been revoked');
+      }
       throw new UnauthorizedException('Refresh token has expired');
     }
+
+    return session;
   }
 
   private normalizeEmail(email: string): string {
@@ -1223,16 +1269,24 @@ export class AuthService {
   private async getRequiredUserProfile(
     userId: string,
   ): Promise<AuthUserProfile> {
-    const user = await this.authRepository.findAuthUserProfileById(userId);
+    const user = await this.getUserProfile(userId);
 
     if (!user) {
       throw new InternalServerErrorException('Authenticated user not found');
     }
 
-    const role = await this.accessControlService.assertUserAccess(
-      user.email,
-      user.emailVerified,
-    );
+    return user;
+  }
+
+  private async getUserProfile(
+    userId: string,
+  ): Promise<AuthUserProfile | null> {
+    const user = await this.authRepository.findAuthUserProfileById(userId);
+    if (!user) {
+      return null;
+    }
+
+    const role = await this.accessControlService.assertUserAccess(user.id);
     return {
       id: user.id,
       email: user.email,

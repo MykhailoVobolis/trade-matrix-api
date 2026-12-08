@@ -12,6 +12,14 @@ import { UserRole } from '../auth/types/user-role.type';
 
 export type RegistrationMode = 'RESTRICTED' | 'OPEN';
 
+type UserAccessIdentity = {
+  id: string;
+  email: string;
+  emailVerified: boolean;
+  accessExpiresAt: Date | null;
+  blockedAt: Date | null;
+};
+
 @Injectable()
 export class AccessControlService {
   constructor(
@@ -113,32 +121,55 @@ export class AccessControlService {
   }
 
   async assertUserAccess(
-    email: string,
-    emailVerified: boolean,
+    userId: string,
+    transaction?: Prisma.TransactionClient,
+    now = new Date(),
   ): Promise<UserRole> {
-    if (!emailVerified) {
+    const identity = await this.repository.findUserAccessById(
+      userId,
+      transaction,
+    );
+    if (!identity) {
+      throw new UnauthorizedException('User account is invalid');
+    }
+
+    return this.assertAccountStatus(identity, now);
+  }
+
+  private assertAccountStatus(
+    identity: UserAccessIdentity,
+    now = new Date(),
+  ): UserRole {
+    const role = this.resolveRole(identity.email, identity.emailVerified);
+    if (role === 'ADMIN') {
+      return role;
+    }
+    if (identity.blockedAt) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        error: 'Forbidden',
+        code: 'ACCOUNT_BLOCKED',
+        message: 'Your account is blocked. Contact the administrator.',
+      });
+    }
+    if (
+      identity.accessExpiresAt &&
+      now.getTime() >= identity.accessExpiresAt.getTime()
+    ) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        error: 'Forbidden',
+        code: 'ACCESS_EXPIRED',
+        message:
+          'Your access has expired. Contact the administrator to renew access.',
+      });
+    }
+    if (!identity.emailVerified) {
       throw new UnauthorizedException(
         'Email must be verified to access the platform',
       );
     }
-    const role = this.resolveRole(email, emailVerified);
-    if (role === 'ADMIN') {
-      return role;
-    }
-    if ((await this.getRegistrationMode()) === 'OPEN') {
-      return 'USER';
-    }
-    if (
-      await this.repository.findAllowedEmailByEmail(this.normalizeEmail(email))
-    ) {
-      return 'USER';
-    }
-    throw new ForbiddenException({
-      statusCode: 403,
-      error: 'Forbidden',
-      code: 'ACCESS_RESTRICTED',
-      message: 'Access to the platform is restricted.',
-    });
+    return role;
   }
 
   async validateAccessToken(userId: string, sessionId: string) {
@@ -146,19 +177,14 @@ export class AccessControlService {
       userId,
       sessionId,
     );
-    const session = identity?.sessions[0];
-    if (
-      !identity ||
-      !session ||
-      session.revokedAt ||
-      session.expiresAt <= new Date()
-    ) {
+    if (!identity) {
       throw new UnauthorizedException('Session is invalid or expired');
     }
-    const role = await this.assertUserAccess(
-      identity.email,
-      identity.emailVerified,
-    );
+    const role = this.assertAccountStatus(identity);
+    const session = identity.sessions[0];
+    if (!session || session.revokedAt || session.expiresAt <= new Date()) {
+      throw new UnauthorizedException('Session is invalid or expired');
+    }
     return {
       userId: identity.id,
       email: identity.email,
@@ -173,10 +199,13 @@ export class AccessControlService {
       sessionId,
     );
     const session = identity?.sessions[0];
+    if (!identity || !session) {
+      throw new UnauthorizedException('Session is invalid or expired');
+    }
+    const role = this.resolveRole(identity.email, identity.emailVerified);
+    const blockedUserCanLogout = role !== 'ADMIN' && identity.blockedAt;
     if (
-      !identity ||
-      !session ||
-      session.revokedAt ||
+      (session.revokedAt && !blockedUserCanLogout) ||
       session.expiresAt <= new Date()
     ) {
       throw new UnauthorizedException('Session is invalid or expired');
@@ -185,7 +214,7 @@ export class AccessControlService {
       userId: identity.id,
       email: identity.email,
       sessionId: session.id,
-      role: this.resolveRole(identity.email, identity.emailVerified),
+      role,
     };
   }
 }

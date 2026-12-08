@@ -31,6 +31,7 @@ import type { Request, Response } from 'express';
 import { REFRESH_TOKEN_LIFETIME } from '../constants';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { AuthResponseDto } from './dto/auth-response.dto';
+import { AccountAccessDeniedResponseDto } from './dto/account-access-denied-response.dto';
 import { AuthSessionDto } from './dto/auth-session.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
@@ -54,6 +55,7 @@ import { GoogleAuthGuard } from './guards/google-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { JwtSessionAuthGuard } from './guards/jwt-session-auth.guard';
 import { RegistrationRestrictedResponseDto } from '../access-control/dto/registration-restricted-response.dto';
+import { RegistrationAndAccessDeniedResponseDto } from './dto/registration-and-access-denied-response.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import type { GoogleAuthUser } from './strategies/google.strategy';
 import type { AuthTokensResult } from './types/auth-tokens-result.type';
@@ -104,8 +106,9 @@ export class AuthController {
     description: 'Invalid or expired verification code',
   })
   @ApiForbiddenResponse({
-    description: 'Registration is restricted',
-    type: RegistrationRestrictedResponseDto,
+    description:
+      'Registration is restricted, or the account is blocked or expired',
+    type: RegistrationAndAccessDeniedResponseDto,
   })
   @ApiTooManyRequestsResponse({
     description: 'Too many verification attempts.',
@@ -228,6 +231,10 @@ export class AuthController {
   @ApiOkResponse({
     description: 'Returns auth tokens or a pending 2FA challenge.',
   })
+  @ApiForbiddenResponse({
+    description: 'The account is blocked, expired, or restricted',
+    type: AccountAccessDeniedResponseDto,
+  })
   async login(
     @Body() _dto: SignInDto,
     @CurrentUser() user: ValidatedAuthUser,
@@ -256,6 +263,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify two-factor authentication code' })
   @ApiOkResponse({ type: AuthResponseDto })
+  @ApiForbiddenResponse({
+    description: 'The account is blocked, expired, or restricted',
+    type: AccountAccessDeniedResponseDto,
+  })
   async verifyTwoFactor(
     @Body() dto: VerifyTwoFactorDto,
     @Req() req: Request,
@@ -286,6 +297,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Resend two-factor authentication code' })
   @ApiOkResponse({ type: TwoFactorRequiredResponseDto })
+  @ApiForbiddenResponse({
+    description: 'The account is blocked, expired, or restricted',
+    type: AccountAccessDeniedResponseDto,
+  })
   async resendTwoFactorCode(
     @Body() dto: ResendTwoFactorDto,
     @Req() req: Request,
@@ -339,6 +354,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Refresh auth tokens' })
   @ApiOkResponse({ type: AuthResponseDto })
+  @ApiForbiddenResponse({
+    description: 'The account is blocked, expired, or restricted',
+    type: AccountAccessDeniedResponseDto,
+  })
   async refresh(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,

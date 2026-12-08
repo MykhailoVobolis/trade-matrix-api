@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
@@ -50,6 +51,8 @@ export class AccessControlRepository {
         id: true,
         email: true,
         emailVerified: true,
+        accessExpiresAt: true,
+        blockedAt: true,
         sessions: {
           where: { id: sessionId },
           select: { id: true, expiresAt: true, revokedAt: true },
@@ -66,11 +69,26 @@ export class AccessControlRepository {
         id: true,
         email: true,
         emailVerified: true,
+        accessExpiresAt: true,
+        blockedAt: true,
         sessions: {
           where: { id: sessionId },
           select: { id: true, expiresAt: true, revokedAt: true },
           take: 1,
         },
+      },
+    });
+  }
+
+  findUserAccessById(userId: string, transaction?: Prisma.TransactionClient) {
+    return (transaction ?? this.prisma).user.findUnique({
+      where: { id: userId },
+      select: {
+        id: true,
+        email: true,
+        emailVerified: true,
+        accessExpiresAt: true,
+        blockedAt: true,
       },
     });
   }

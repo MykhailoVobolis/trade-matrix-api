@@ -27,7 +27,7 @@ REDIS_URL="redis://localhost:6379"
 4. Apply Prisma migrations:
 
 ```bash
-pnpm prisma migrate deploy
+pnpm prisma:migrate:deploy
 ```
 
 5. Start the API:
@@ -40,7 +40,18 @@ Swagger is available at `http://localhost:8000/docs`.
 
 Registration starts in restricted mode. Add `ADMIN_EMAIL` as the email of the first administrator. In restricted mode, other email addresses must be added to the allowed list through the admin API before registration. A blocked signup returns `403` with code `REGISTRATION_RESTRICTED` and instructs the user to contact the administrator.
 
-When Google registration is restricted, the OAuth callback redirects to `GOOGLE_AUTH_SUCCESS_REDIRECT_URL` with `error=REGISTRATION_RESTRICTED` and a message for the user interface. A blocked Google sign-in redirects with `error=ACCESS_RESTRICTED`.
+When Google registration is restricted, the OAuth callback redirects to `GOOGLE_AUTH_SUCCESS_REDIRECT_URL` with `error=REGISTRATION_RESTRICTED` and a message for the user interface. A blocked or expired Google account redirects with `error=ACCOUNT_BLOCKED` or `error=ACCESS_EXPIRED`.
+
+## Per-user access administration
+
+Administrators can manage registered users independently of the registration mode. New and existing accounts have unlimited access by default. The admin user list excludes the verified `ADMIN_EMAIL` account and includes active sessions, device and location details, access expiry, and account status (`BLOCKED`, `EXPIRED`, `ACTIVE`, or `UNLIMITED`).
+
+- `GET /api/admin/users?page=1&limit=20` lists users. `limit` may be between 1 and 100.
+- `PATCH /api/admin/users/:userId/access-term` accepts `{ "unit": "DAYS", "value": 14 }`, `{ "unit": "MONTHS", "value": 2 }`, or `{ "unit": "UNLIMITED" }`. Every change starts from the current server time. A day is 24 hours; months use UTC calendar arithmetic and clamp to the target month's last day.
+- `POST /api/admin/users/:userId/block` blocks the account and revokes its active sessions in the same database transaction.
+- `POST /api/admin/users/:userId/unblock` unblocks the account. The user must sign in again because blocked sessions were revoked.
+
+Access limits apply in both `OPEN` and `RESTRICTED` modes. The allowlist controls new registration only; removing an email does not block an existing account. `ACCOUNT_BLOCKED` and `ACCESS_EXPIRED` are stable `403` error codes; their messages direct the user to contact the administrator. Attempts to limit, block, or unblock the verified administrator return `403` with `ADMIN_ACCOUNT_PROTECTED`.
 
 ## Run in Docker
 
@@ -104,7 +115,7 @@ IPINFO_TOKEN=
 
 ## Notes
 
-- Run `pnpm prisma migrate deploy` during deployment before serving traffic.
+- Run `pnpm prisma:migrate:deploy` during deployment before serving traffic.
 - `AUTH_COOKIE_SECURE` should be `true` in production behind HTTPS.
 - `MAIL_FROM` is the sender identity shown to Brevo. `MAIL_REPLY_TO` controls where replies go.
 - `BREVO_API_KEY` is required for transactional email delivery over HTTPS via the Brevo API.
