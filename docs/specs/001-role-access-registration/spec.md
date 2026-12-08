@@ -113,7 +113,7 @@
 | --- | --- | --- |
 | `GET /api/admin/registration-policy` | — | `200 { mode, updatedAt }` |
 | `PATCH /api/admin/registration-policy` | `{ mode: "RESTRICTED" \| "OPEN" }` | `200 { mode, updatedAt }` |
-| `GET /api/admin/allowed-emails?page=1&limit=20` | page ≥ 1, limit 1..100 | `200 { items: [{ id, email, createdAt }], total, page, limit }` |
+| `GET /api/admin/allowed-emails?page=1&limit=5` | page ≥ 1, limit 1..100; default limit 5 | `200 { items: [{ id, email, createdAt }], total, page, limit }` |
 | `POST /api/admin/allowed-emails` | `{ email }` | `201 { id, email, createdAt }` |
 | `DELETE /api/admin/allowed-emails/:id` | — | `200 { message }` |
 

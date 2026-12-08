@@ -67,6 +67,7 @@ export class UserService {
       (query.page - 1) * query.limit,
       query.limit,
       now,
+      query.search,
     );
 
     return {

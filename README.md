@@ -38,7 +38,7 @@ pnpm start:dev
 
 Swagger is available at `http://localhost:8000/docs`.
 
-Registration starts in restricted mode. Add `ADMIN_EMAIL` as the email of the first administrator. In restricted mode, other email addresses must be added to the allowed list through the admin API before registration. A blocked signup returns `403` with code `REGISTRATION_RESTRICTED` and instructs the user to contact the administrator.
+Registration starts in restricted mode. Add `ADMIN_EMAIL` as the email of the first administrator. In restricted mode, other email addresses must be added to the allowed list through the admin API before registration. The paginated allowlist endpoint defaults to 5 records per page (frontend may pass `limit` from 1 to 100). A blocked signup returns `403` with code `REGISTRATION_RESTRICTED` and instructs the user to contact the administrator.
 
 When Google registration is restricted, the OAuth callback redirects to `GOOGLE_AUTH_SUCCESS_REDIRECT_URL` with `error=REGISTRATION_RESTRICTED` and a message for the user interface. A blocked or expired Google account redirects with `error=ACCOUNT_BLOCKED` or `error=ACCESS_EXPIRED`.
 
@@ -46,7 +46,7 @@ When Google registration is restricted, the OAuth callback redirects to `GOOGLE_
 
 Administrators can manage registered users independently of the registration mode. New and existing accounts have unlimited access by default. The admin user list excludes the verified `ADMIN_EMAIL` account and includes active sessions, device and location details, access expiry, and account status (`BLOCKED`, `EXPIRED`, `ACTIVE`, or `UNLIMITED`).
 
-- `GET /api/admin/users?page=1&limit=20` lists users. `limit` may be between 1 and 100.
+- `GET /api/admin/users?page=1&limit=5&search=Jane%20Doe` lists users. `search` matches partial substrings in email, first name, and last name case-insensitively. Every whitespace-separated word must match at least one field; words may match different fields, and their order does not matter. `page` defaults to 1 and `limit` defaults to 5 (range 1–100).
 - `PATCH /api/admin/users/:userId/access-term` accepts `{ "unit": "DAYS", "value": 14 }`, `{ "unit": "MONTHS", "value": 2 }`, or `{ "unit": "UNLIMITED" }`. Every change starts from the current server time. A day is 24 hours; months use UTC calendar arithmetic and clamp to the target month's last day.
 - `POST /api/admin/users/:userId/block` blocks the account and revokes its active sessions in the same database transaction.
 - `POST /api/admin/users/:userId/unblock` unblocks the account. The user must sign in again because blocked sessions were revoked.

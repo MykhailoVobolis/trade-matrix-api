@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
@@ -10,12 +11,25 @@ export class UserRepository {
     skip: number,
     take: number,
     now: Date,
+    search?: string,
   ) {
-    const where = {
+    const searchTerms = search?.trim().split(/\s+/).filter(Boolean) ?? [];
+    const where: Prisma.UserWhereInput = {
       NOT: {
         email: { equals: adminEmail, mode: 'insensitive' as const },
         emailVerified: true,
       },
+      ...(searchTerms.length > 0
+        ? {
+            AND: searchTerms.map((term) => ({
+              OR: [
+                { email: { contains: term, mode: 'insensitive' as const } },
+                { firstName: { contains: term, mode: 'insensitive' as const } },
+                { lastName: { contains: term, mode: 'insensitive' as const } },
+              ],
+            })),
+          }
+        : {}),
     };
 
     const [items, total] = await Promise.all([
