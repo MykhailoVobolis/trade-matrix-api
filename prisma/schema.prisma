@@ -7,8 +7,8 @@ datasource db {
 }
 
 enum UserRole {
-  member
-  admin
+  USER  @map("member")
+  ADMIN @map("admin")
 }
 
 enum AuthProvider {
@@ -26,6 +26,27 @@ enum RegistryImportStatus {
   processing
   completed
   failed
+}
+
+enum RegistrationMode {
+  RESTRICTED
+  OPEN
+}
+
+model RegistrationPolicy {
+  id        String           @id @default("default")
+  mode      RegistrationMode @default(RESTRICTED)
+  updatedAt DateTime         @updatedAt @map("updated_at")
+
+  @@map("registration_policies")
+}
+
+model AllowedEmail {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("allowed_emails")
 }
 
 model User {
@@ -47,7 +68,7 @@ model User {
 
   firstName           String
   lastName            String
-  role                UserRole             @default(member)
+  role                UserRole             @default(USER)
   avatarUrl           String?
   avatarPublicId      String?
   passwordHash        String?

@@ -16,9 +16,10 @@ pnpm install
 docker compose up -d db redis
 ```
 
-3. Set `DATABASE_URL` in `.env` for the host machine:
+3. Set `ADMIN_EMAIL`, `DATABASE_URL`, and `REDIS_URL` in `.env` for the host machine:
 
 ```env
+ADMIN_EMAIL="admin@example.com"
 DATABASE_URL="postgresql://postgres:postgres@localhost:5433/trade_matrix?schema=public"
 REDIS_URL="redis://localhost:6379"
 ```
@@ -36,6 +37,8 @@ pnpm start:dev
 ```
 
 Swagger is available at `http://localhost:8000/docs`.
+
+Registration starts in restricted mode. Add `ADMIN_EMAIL` as the email of the first administrator. In restricted mode, other email addresses must be added to the allowed list through the admin API before registration. A blocked signup returns `403` with code `REGISTRATION_RESTRICTED` and instructs the user to contact the administrator.
 
 ## Run in Docker
 
@@ -60,6 +63,7 @@ Set these variables in the deployment environment before starting the API.
 ```env
 NODE_ENV=production
 PORT=8000
+ADMIN_EMAIL=admin@example.com
 DATABASE_URL=
 REDIS_URL=
 
@@ -94,7 +98,6 @@ CLOUD_SECRET=
 ```env
 CORS_ORIGIN=*
 IPINFO_TOKEN=
-INITIAL_ADMIN_EMAIL=
 ```
 
 ## Notes

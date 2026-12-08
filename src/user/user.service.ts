@@ -1,15 +1,14 @@
 import {
   BadRequestException,
-  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { AccessControlService } from '../access-control/access-control.service';
 import { MessageResponseDto } from '../auth/dto/message-response.dto';
 import { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import { UploadedAvatarFile } from './types/uploaded-avatar-file.type';
 
 @Injectable()
@@ -17,10 +16,11 @@ export class UserService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cloudinaryService: CloudinaryService,
+    private readonly accessControlService: AccessControlService,
   ) {}
 
-  listAdminUsers(currentUserId: string) {
-    return this.prisma.user.findMany({
+  async listAdminUsers(currentUserId: string) {
+    const users = await this.prisma.user.findMany({
       where: {
         id: {
           not: currentUserId,
@@ -31,12 +31,16 @@ export class UserService {
         firstName: true,
         lastName: true,
         email: true,
-        role: true,
+        emailVerified: true,
       },
       orderBy: {
         createdAt: 'desc',
       },
     });
+    return users.map(({ emailVerified, ...user }) => ({
+      ...user,
+      role: this.accessControlService.resolveRole(user.email, emailVerified),
+    }));
   }
 
   async findUserById(id: string) {
@@ -49,42 +53,6 @@ export class UserService {
     }
 
     return user;
-  }
-
-  async updateUserRole(
-    currentUser: AuthenticatedUser,
-    id: string,
-    dto: UpdateUserRoleDto,
-  ) {
-    if (currentUser.userId === id) {
-      throw new ConflictException('You cannot change your own role');
-    }
-
-    const targetUser = await this.findUserById(id);
-
-    if (targetUser.role === dto.role) {
-      return {
-        id: targetUser.id,
-        firstName: targetUser.firstName,
-        lastName: targetUser.lastName,
-        email: targetUser.email,
-        role: targetUser.role,
-      };
-    }
-
-    return this.prisma.user.update({
-      where: { id },
-      data: {
-        role: dto.role,
-      },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        email: true,
-        role: true,
-      },
-    });
   }
 
   async updateProfile(
@@ -126,7 +94,7 @@ export class UserService {
       data.avatarPublicId = uploadedAvatar.publicId;
     }
 
-    return this.prisma.user.update({
+    const updatedUser = await this.prisma.user.update({
       where: { id: user.userId },
       data,
       select: {
@@ -134,10 +102,15 @@ export class UserService {
         email: true,
         firstName: true,
         lastName: true,
-        role: true,
+        emailVerified: true,
         avatarUrl: true,
       },
     });
+    const { emailVerified, ...profile } = updatedUser;
+    return {
+      ...profile,
+      role: this.accessControlService.resolveRole(profile.email, emailVerified),
+    };
   }
 
   async deleteCurrentAccount(

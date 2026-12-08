@@ -7,7 +7,6 @@ export type CreateAuthUserInput = {
   firstName: string;
   lastName: string;
   passwordHash: string;
-  role?: 'member' | 'admin';
   emailVerificationCodeHash: string;
   emailVerificationCodeExpiresAt: Date;
   emailVerificationAttemptCount: number;
@@ -21,7 +20,6 @@ export type CreateGoogleAuthUserInput = {
   googleId: string;
   authProvider: 'google';
   emailVerified: boolean;
-  role?: 'member' | 'admin';
   firstName: string;
   lastName: string;
   avatarUrl?: string;
@@ -179,6 +177,7 @@ const twoFactorChallengeSelect = {
   user: {
     select: {
       email: true,
+      emailVerified: true,
       totpSecret: true,
     },
   },
@@ -280,7 +279,7 @@ export class AuthRepository {
       email: user.email,
       firstName: user.firstName,
       lastName: user.lastName,
-      role: user.role,
+      role: 'USER',
       avatarUrl: user.avatarUrl,
     };
   }
@@ -344,14 +343,6 @@ export class AuthRepository {
     await this.prisma.user.update({
       where: { id: userId },
       data: { passwordHash },
-    });
-  }
-
-  promoteUserToAdmin(userId: string): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: { role: 'admin' },
-      select: authUserSelect,
     });
   }
 

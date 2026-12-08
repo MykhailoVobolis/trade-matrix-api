@@ -5,7 +5,6 @@ import {
   Get,
   HttpCode,
   HttpStatus,
-  Param,
   Patch,
   Res,
   UploadedFile,
@@ -18,12 +17,10 @@ import {
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiBody,
-  ApiConflictResponse,
   ApiConsumes,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
-  ApiParam,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -36,7 +33,6 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { AdminUserSummaryDto } from './dto/admin-user-summary.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import type { UploadedAvatarFile } from './types/uploaded-avatar-file.type';
 import { UserService } from './user.service';
 
@@ -50,29 +46,12 @@ export class UserController {
 
   @Get('admin/list')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
+  @Roles('ADMIN')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get admin-managed users list' })
   @ApiOkResponse({ type: AdminUserSummaryDto, isArray: true })
   listAdminUsers(@CurrentUser() user: AuthenticatedUser) {
     return this.userService.listAdminUsers(user.userId);
-  }
-
-  @Patch(':id/role')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin')
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Update user role' })
-  @ApiParam({ name: 'id', example: 'clx123example' })
-  @ApiOkResponse({ type: AdminUserSummaryDto })
-  @ApiNotFoundResponse({ description: 'User not found' })
-  @ApiConflictResponse({ description: 'Cannot change your own role' })
-  updateUserRole(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param('id') id: string,
-    @Body() dto: UpdateUserRoleDto,
-  ) {
-    return this.userService.updateUserRole(user, id, dto);
   }
 
   @Patch('me/profile')

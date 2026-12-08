@@ -33,6 +33,7 @@ import {
 } from '../constants';
 import { GeoLocationService } from '../geolocation/geo-location.service';
 import { MailService } from '../mail/mail.service';
+import { AccessControlService } from '../access-control/access-control.service';
 import {
   AuthRepository,
   AuthSessionListRecord,
@@ -68,6 +69,7 @@ import { AuthUserProfile } from './types/auth-user-profile.type';
 import { AuthenticatedUser } from './types/authenticated-user.type';
 import { TwoFactorRequiredResult } from './types/two-factor-required-result.type';
 import { ValidatedAuthUser } from './types/validated-auth-user.type';
+import { UserRole } from './types/user-role.type';
 
 type AuthRequestContext = {
   userAgent?: string;
@@ -78,7 +80,7 @@ type TokenPayload = {
   sub: string;
   email: string;
   sessionId: string;
-  role: 'member' | 'admin';
+  role: UserRole;
 };
 
 type PasswordResetTokenPayload = {
@@ -114,10 +116,12 @@ export class AuthService {
     private readonly mailService: MailService,
     private readonly totpService: TotpService,
     private readonly geoLocationService: GeoLocationService,
+    private readonly accessControlService: AccessControlService,
   ) {}
 
   async register(dto: SignUpDto): Promise<MessageResponseDto> {
     const normalizedEmail = this.normalizeEmail(dto.email);
+    await this.accessControlService.assertRegistrationAllowed(normalizedEmail);
     const existingUser =
       await this.authRepository.findExistingUserByEmail(normalizedEmail);
 
@@ -134,7 +138,6 @@ export class AuthService {
         firstName: dto.firstName.trim(),
         lastName: dto.lastName.trim(),
         passwordHash: await this.hashSecret(dto.password),
-        role: this.getBootstrapAdminRole(normalizedEmail),
         ...verificationCodeData,
       };
 
@@ -170,6 +173,7 @@ export class AuthService {
     dto: ResendVerificationCodeDto,
   ): Promise<MessageResponseDto> {
     const normalizedEmail = this.normalizeEmail(dto.email);
+    await this.accessControlService.assertRegistrationAllowed(normalizedEmail);
     const user = await this.authRepository.findAuthUserByEmail(normalizedEmail);
 
     if (!user) {
@@ -203,6 +207,7 @@ export class AuthService {
     context: AuthRequestContext,
   ): Promise<AuthTokensResult> {
     const normalizedEmail = this.normalizeEmail(dto.email);
+    await this.accessControlService.assertRegistrationAllowed(normalizedEmail);
     const user = await this.authRepository.findAuthUserByEmail(normalizedEmail);
 
     if (!user?.passwordHash || !user.emailVerificationCodeHash) {
@@ -246,9 +251,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid verification code');
     }
 
-    const verifiedUser = await this.syncInitialAdminRole(
-      await this.authRepository.markEmailAsVerified(user.id),
-    );
+    const verifiedUser = await this.authRepository.markEmailAsVerified(user.id);
 
     return this.issueAuthResponse(
       {
@@ -492,15 +495,18 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    const syncedUser = await this.syncInitialAdminRole(user);
+    const role = await this.accessControlService.assertUserAccess(
+      user.email,
+      user.emailVerified,
+    );
 
     return {
-      userId: syncedUser.id,
-      email: syncedUser.email,
-      role: syncedUser.role,
-      isTwoFactorEnabled: syncedUser.isTwoFactorEnabled,
-      twoFactorMethod: syncedUser.twoFactorMethod,
-      isTotpEnabled: syncedUser.isTotpEnabled,
+      userId: user.id,
+      email: user.email,
+      role,
+      isTwoFactorEnabled: user.isTwoFactorEnabled,
+      twoFactorMethod: user.twoFactorMethod,
+      isTotpEnabled: user.isTotpEnabled,
     };
   }
 
@@ -595,6 +601,10 @@ export class AuthService {
     );
 
     this.assertTwoFactorChallengeCanBeResent(challenge, payload);
+    await this.accessControlService.assertUserAccess(
+      challenge.user.email,
+      challenge.user.emailVerified,
+    );
 
     if (payload.method === 'totp') {
       throw new UnprocessableEntityException(
@@ -614,15 +624,16 @@ export class AuthService {
     context: AuthRequestContext,
   ): Promise<AuthTokensResult | TwoFactorRequiredResult> {
     const normalizedEmail = this.normalizeEmail(googleUser.email);
+    if (!googleUser.emailVerified) {
+      throw new UnauthorizedException('Google account email is not verified');
+    }
+    await this.accessControlService.assertUserAccess(normalizedEmail, true);
     const existingGoogleUser = await this.authRepository.findAuthUserByGoogleId(
       googleUser.googleId,
     );
 
     if (existingGoogleUser) {
-      return this.completePrimaryAuthentication(
-        await this.syncInitialAdminRole(existingGoogleUser),
-        context,
-      );
+      return this.completePrimaryAuthentication(existingGoogleUser, context);
     }
 
     const existingEmailUser =
@@ -650,10 +661,7 @@ export class AuthService {
         },
       );
 
-      return this.completePrimaryAuthentication(
-        await this.syncInitialAdminRole(linkedUser),
-        context,
-      );
+      return this.completePrimaryAuthentication(linkedUser, context);
     }
 
     if (!googleUser.emailVerified) {
@@ -665,7 +673,6 @@ export class AuthService {
       googleId: googleUser.googleId,
       authProvider: 'google',
       emailVerified: true,
-      role: this.getBootstrapAdminRole(normalizedEmail),
       firstName: googleUser.firstName.trim(),
       lastName: googleUser.lastName.trim(),
       avatarUrl: googleUser.avatarUrl,
@@ -700,6 +707,7 @@ export class AuthService {
     }
 
     const user = await this.getRequiredUserProfile(payload.sub);
+    await this.accessControlService.assertUserAccess(user.email, true);
 
     return this.rotateSessionTokens(session, payload, user);
   }
@@ -752,6 +760,7 @@ export class AuthService {
     context: AuthRequestContext,
     message: string,
   ): Promise<AuthTokensResult> {
+    await this.accessControlService.assertUserAccess(payload.email, true);
     const user = await this.getRequiredUserProfile(payload.sub);
     const tokenPayload: TokenPayload = {
       sub: payload.sub,
@@ -870,7 +879,7 @@ export class AuthService {
         sub: payload.sub,
         email: payload.email,
         sessionId: payload.sessionId,
-        role: payload.role === 'admin' ? 'admin' : 'member',
+        role: payload.role === 'ADMIN' ? 'ADMIN' : 'USER',
       };
     } catch {
       throw new UnauthorizedException('Invalid refresh token');
@@ -943,6 +952,10 @@ export class AuthService {
     user: AuthUserRecord,
     context: AuthRequestContext,
   ): Promise<AuthTokensResult | TwoFactorRequiredResult> {
+    await this.accessControlService.assertUserAccess(
+      user.email,
+      user.emailVerified,
+    );
     if (user.isTwoFactorEnabled) {
       return this.startTwoFactorChallenge({
         userId: user.id,
@@ -1146,33 +1159,6 @@ export class AuthService {
     return email.trim().toLowerCase();
   }
 
-  private getBootstrapAdminRole(normalizedEmail: string): 'admin' | undefined {
-    const initialAdminEmail = this.configService
-      .get<string>('INITIAL_ADMIN_EMAIL')
-      ?.trim()
-      .toLowerCase();
-
-    if (!initialAdminEmail) {
-      return undefined;
-    }
-
-    return normalizedEmail === initialAdminEmail ? 'admin' : undefined;
-  }
-
-  private async syncInitialAdminRole(
-    user: AuthUserRecord,
-  ): Promise<AuthUserRecord> {
-    if (this.getBootstrapAdminRole(user.email) !== 'admin') {
-      return user;
-    }
-
-    if (user.role === 'admin') {
-      return user;
-    }
-
-    return this.authRepository.promoteUserToAdmin(user.id);
-  }
-
   private generateEmailVerificationCode(): string {
     return this.generateNumericCode(EMAIL_VERIFICATION_CODE_LENGTH);
   }
@@ -1218,7 +1204,10 @@ export class AuthService {
       throw new InternalServerErrorException('Authenticated user not found');
     }
 
-    return user;
+    return {
+      ...user,
+      role: this.accessControlService.resolveRole(user.email, true),
+    };
   }
 
   private toAuthSessionDto(

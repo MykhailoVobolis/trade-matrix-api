@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import type { UserRole } from '../types/user-role.type';
 
 export class AuthUserDto {
   @ApiProperty({ example: 'clx123abc0000xyz987' })
@@ -13,8 +14,8 @@ export class AuthUserDto {
   @ApiProperty({ example: 'Doe' })
   lastName: string;
 
-  @ApiProperty({ example: 'member', enum: ['member', 'admin'] })
-  role: 'member' | 'admin';
+  @ApiProperty({ example: 'USER', enum: ['ADMIN', 'USER'] })
+  role: UserRole;
 
   @ApiProperty({
     example: 'https://res.cloudinary.com/demo/image/upload/v1/avatar.jpg',

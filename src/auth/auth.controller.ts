@@ -17,6 +17,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -50,6 +51,8 @@ import { VerifyTwoFactorDto } from './dto/verify-two-factor.dto';
 import { AuthService } from './auth.service';
 import { GoogleAuthGuard } from './guards/google-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { JwtSessionAuthGuard } from './guards/jwt-session-auth.guard';
+import { RegistrationRestrictedResponseDto } from '../access-control/dto/registration-restricted-response.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import type { GoogleAuthUser } from './strategies/google.strategy';
 import type { AuthTokensResult } from './types/auth-tokens-result.type';
@@ -70,6 +73,10 @@ export class AuthController {
   @Post('register')
   @ApiOperation({ summary: 'Register a new user account' })
   @ApiOkResponse({ type: MessageResponseDto })
+  @ApiForbiddenResponse({
+    description: 'Registration is restricted',
+    type: RegistrationRestrictedResponseDto,
+  })
   register(@Body() dto: SignUpDto): Promise<MessageResponseDto> {
     return this.authService.register(dto);
   }
@@ -78,6 +85,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Resend email verification code' })
   @ApiOkResponse({ type: MessageResponseDto })
+  @ApiForbiddenResponse({
+    description: 'Registration is restricted',
+    type: RegistrationRestrictedResponseDto,
+  })
   resendVerificationCode(
     @Body() dto: ResendVerificationCodeDto,
   ): Promise<MessageResponseDto> {
@@ -90,6 +101,10 @@ export class AuthController {
   @ApiOkResponse({ type: AuthResponseDto })
   @ApiUnauthorizedResponse({
     description: 'Invalid or expired verification code',
+  })
+  @ApiForbiddenResponse({
+    description: 'Registration is restricted',
+    type: RegistrationRestrictedResponseDto,
   })
   @ApiTooManyRequestsResponse({
     description: 'Too many verification attempts.',
@@ -337,7 +352,7 @@ export class AuthController {
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtSessionAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Log out the current user' })
   @ApiOkResponse({ type: MessageResponseDto })
