@@ -18,6 +18,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
+  ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -75,7 +76,7 @@ export class AuthController {
 
   @Post('register')
   @ApiOperation({ summary: 'Register a new user account' })
-  @ApiOkResponse({ type: MessageResponseDto })
+  @ApiCreatedResponse({ type: MessageResponseDto })
   @ApiForbiddenResponse({
     description: 'Registration is restricted',
     type: RegistrationRestrictedResponseDto,
