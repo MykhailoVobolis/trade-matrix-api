@@ -627,12 +627,20 @@ export class AuthService {
     if (!googleUser.emailVerified) {
       throw new UnauthorizedException('Google account email is not verified');
     }
-    await this.accessControlService.assertUserAccess(normalizedEmail, true);
     const existingGoogleUser = await this.authRepository.findAuthUserByGoogleId(
       googleUser.googleId,
     );
 
     if (existingGoogleUser) {
+      if (this.normalizeEmail(existingGoogleUser.email) !== normalizedEmail) {
+        throw new ConflictException(
+          'Google account email no longer matches the linked account',
+        );
+      }
+      await this.accessControlService.assertUserAccess(
+        existingGoogleUser.email,
+        existingGoogleUser.emailVerified,
+      );
       return this.completePrimaryAuthentication(existingGoogleUser, context);
     }
 
@@ -640,8 +648,15 @@ export class AuthService {
       await this.authRepository.findAuthUserByEmail(normalizedEmail);
 
     if (existingEmailUser) {
-      if (!googleUser.emailVerified) {
-        throw new UnauthorizedException('Google account email is not verified');
+      if (existingEmailUser.emailVerified) {
+        await this.accessControlService.assertUserAccess(
+          existingEmailUser.email,
+          true,
+        );
+      } else {
+        await this.accessControlService.assertRegistrationAllowed(
+          normalizedEmail,
+        );
       }
 
       if (
@@ -664,9 +679,7 @@ export class AuthService {
       return this.completePrimaryAuthentication(linkedUser, context);
     }
 
-    if (!googleUser.emailVerified) {
-      throw new UnauthorizedException('Google account email is not verified');
-    }
+    await this.accessControlService.assertRegistrationAllowed(normalizedEmail);
 
     const createdUser = await this.authRepository.createGoogleAuthUser({
       email: normalizedEmail,
@@ -707,7 +720,13 @@ export class AuthService {
     }
 
     const user = await this.getRequiredUserProfile(payload.sub);
-    await this.accessControlService.assertUserAccess(user.email, true);
+    if (
+      this.normalizeEmail(user.email) !== this.normalizeEmail(payload.email)
+    ) {
+      throw new UnauthorizedException(
+        'Refresh token no longer matches the user account',
+      );
+    }
 
     return this.rotateSessionTokens(session, payload, user);
   }
@@ -760,11 +779,17 @@ export class AuthService {
     context: AuthRequestContext,
     message: string,
   ): Promise<AuthTokensResult> {
-    await this.accessControlService.assertUserAccess(payload.email, true);
     const user = await this.getRequiredUserProfile(payload.sub);
+    if (
+      this.normalizeEmail(user.email) !== this.normalizeEmail(payload.email)
+    ) {
+      throw new UnauthorizedException(
+        'Authentication email no longer matches the user account',
+      );
+    }
     const tokenPayload: TokenPayload = {
       sub: payload.sub,
-      email: payload.email,
+      email: user.email,
       sessionId: payload.sessionId,
       role: user.role,
     };
@@ -1204,9 +1229,17 @@ export class AuthService {
       throw new InternalServerErrorException('Authenticated user not found');
     }
 
+    const role = await this.accessControlService.assertUserAccess(
+      user.email,
+      user.emailVerified,
+    );
     return {
-      ...user,
-      role: this.accessControlService.resolveRole(user.email, true),
+      id: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      avatarUrl: user.avatarUrl,
+      role,
     };
   }
 

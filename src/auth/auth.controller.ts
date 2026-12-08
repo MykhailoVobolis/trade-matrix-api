@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -395,10 +396,32 @@ export class AuthController {
     const resolvedClientIp = this.resolveClientIp(req);
     this.logAuthClientIp('google_callback', req, resolvedClientIp);
 
-    const authResult = await this.authService.loginWithGoogle(req.user, {
-      userAgent: req.get('user-agent') ?? undefined,
-      ipAddress: resolvedClientIp,
-    });
+    let authResult: AuthTokensResult | TwoFactorRequiredResult;
+    try {
+      authResult = await this.authService.loginWithGoogle(req.user, {
+        userAgent: req.get('user-agent') ?? undefined,
+        ipAddress: resolvedClientIp,
+      });
+    } catch (error) {
+      if (!(error instanceof ForbiddenException)) {
+        throw error;
+      }
+
+      const response = error.getResponse();
+      const details =
+        typeof response === 'object' && response !== null
+          ? (response as { code?: unknown; message?: unknown })
+          : {};
+      res.redirect(
+        this.buildGoogleErrorRedirectUrl(
+          typeof details.code === 'string' ? details.code : 'ACCESS_RESTRICTED',
+          typeof details.message === 'string'
+            ? details.message
+            : 'Access to the platform is restricted.',
+        ),
+      );
+      return;
+    }
 
     if (this.isTwoFactorRequired(authResult)) {
       this.setTwoFactorTokenCookie(res, authResult.twoFactorToken);
@@ -584,9 +607,20 @@ export class AuthController {
 
   private getGoogleSuccessRedirectUrl(): string {
     return (
-      this.configService.get<string>('GOOGLE_AUTH_SUCCESS_REDIRECT_URL') ??
+      this.configService.get<string>('GOOGLE_AUTH_SUCCESS_REDIRECT_URL') ||
       'http://localhost:3000/auth/success'
     );
+  }
+
+  private buildGoogleErrorRedirectUrl(code: string, message: string): string {
+    const target = this.getGoogleSuccessRedirectUrl();
+    const [path, ...fragmentParts] = target.split('#');
+    const separator = path.includes('?') ? '&' : '?';
+    const query = new URLSearchParams({ error: code, message }).toString();
+    const fragment =
+      fragmentParts.length > 0 ? `#${fragmentParts.join('#')}` : '';
+
+    return `${path}${separator}${query}${fragment}`;
   }
 
   private buildGoogleTwoFactorRedirectUrl(method: 'email' | 'totp'): string {

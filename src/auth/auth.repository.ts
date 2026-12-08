@@ -1,6 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { AuthUserProfile } from './types/auth-user-profile.type';
 
 export type CreateAuthUserInput = {
   email: string;
@@ -89,7 +88,6 @@ const authUserSelect = {
   totpSecret: true,
   firstName: true,
   lastName: true,
-  role: true,
   avatarUrl: true,
   avatarPublicId: true,
   passwordHash: true,
@@ -107,11 +105,15 @@ export type AuthUserRecord = Prisma.UserGetPayload<{
 const authUserProfileSelect = {
   id: true,
   email: true,
+  emailVerified: true,
   firstName: true,
   lastName: true,
-  role: true,
   avatarUrl: true,
 } satisfies Prisma.UserSelect;
+
+export type AuthUserProfileRecord = Prisma.UserGetPayload<{
+  select: typeof authUserProfileSelect;
+}>;
 
 const twoFactorSettingsSelect = {
   isTwoFactorEnabled: true,
@@ -264,24 +266,11 @@ export class AuthRepository {
 
   async findAuthUserProfileById(
     userId: string,
-  ): Promise<AuthUserProfile | null> {
-    const user = await this.prisma.user.findUnique({
+  ): Promise<AuthUserProfileRecord | null> {
+    return this.prisma.user.findUnique({
       where: { id: userId },
       select: authUserProfileSelect,
     });
-
-    if (!user) {
-      return null;
-    }
-
-    return {
-      id: user.id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      role: 'USER',
-      avatarUrl: user.avatarUrl,
-    };
   }
 
   findTwoFactorSettingsByUserId(

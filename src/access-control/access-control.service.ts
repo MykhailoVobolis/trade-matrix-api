@@ -73,11 +73,10 @@ export class AccessControlService {
   }
 
   async removeAllowedEmail(id: string) {
-    const allowedEmail = await this.repository.findAllowedEmailById(id);
-    if (!allowedEmail) {
+    const result = await this.repository.deleteAllowedEmail(id);
+    if (result.count === 0) {
       throw new NotFoundException('Allowed email not found');
     }
-    await this.repository.deleteAllowedEmail(id);
     return { message: 'Allowed email removed successfully.' };
   }
 

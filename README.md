@@ -40,6 +40,8 @@ Swagger is available at `http://localhost:8000/docs`.
 
 Registration starts in restricted mode. Add `ADMIN_EMAIL` as the email of the first administrator. In restricted mode, other email addresses must be added to the allowed list through the admin API before registration. A blocked signup returns `403` with code `REGISTRATION_RESTRICTED` and instructs the user to contact the administrator.
 
+When Google registration is restricted, the OAuth callback redirects to `GOOGLE_AUTH_SUCCESS_REDIRECT_URL` with `error=REGISTRATION_RESTRICTED` and a message for the user interface. A blocked Google sign-in redirects with `error=ACCESS_RESTRICTED`.
+
 ## Run in Docker
 
 To run both the API and the database in Docker:

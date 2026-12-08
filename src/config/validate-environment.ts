@@ -1,3 +1,5 @@
+import { isEmail } from 'class-validator';
+
 export function validateEnvironment(
   environment: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -5,7 +7,7 @@ export function validateEnvironment(
   const adminEmail =
     typeof rawAdminEmail === 'string' ? rawAdminEmail.trim().toLowerCase() : '';
 
-  if (!adminEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) {
+  if (!isEmail(adminEmail)) {
     throw new Error('ADMIN_EMAIL must be a valid email address');
   }
 

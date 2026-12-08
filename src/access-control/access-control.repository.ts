@@ -35,12 +35,8 @@ export class AccessControlRepository {
     return this.prisma.allowedEmail.create({ data: { email } });
   }
 
-  findAllowedEmailById(id: string) {
-    return this.prisma.allowedEmail.findUnique({ where: { id } });
-  }
-
   deleteAllowedEmail(id: string) {
-    return this.prisma.allowedEmail.delete({ where: { id } });
+    return this.prisma.allowedEmail.deleteMany({ where: { id } });
   }
 
   findAllowedEmailByEmail(email: string) {
