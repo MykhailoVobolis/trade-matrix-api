@@ -53,6 +53,37 @@ Administrators can manage registered users independently of the registration mod
 
 Access limits apply in both `OPEN` and `RESTRICTED` modes. The allowlist controls new registration only; removing an email does not block an existing account. `ACCOUNT_BLOCKED` and `ACCESS_EXPIRED` are stable `403` error codes; their messages direct the user to contact the administrator. Attempts to limit, block, or unblock the verified administrator return `403` with `ADMIN_ACCOUNT_PROTECTED`.
 
+## Allowlist and pending access terms
+
+Allowlist entries can also configure the access term that will be assigned when an account is first verified. This works in both `RESTRICTED` and `OPEN` registration modes. The default for a new entry is unlimited access.
+
+- `POST /api/admin/allowed-emails` accepts `{ "email": "user@example.com" }` for the legacy unlimited default, or `{ "email": "user@example.com", "accessTerm": { "unit": "DAYS", "value": 14 } }`. If present, `accessTerm` must be an object; `null` and arrays return `400`. Supported terms are `DAYS` and `MONTHS` with a positive safe-integer `value`, or `{ "unit": "UNLIMITED" }` without `value`.
+- An explicit term for a new or unverified account is assigned only after successful local email verification or its first Google verification/creation. The pending term is consumed once. Re-login, 2FA, refresh, and callback retries do not restart it.
+- When an already verified account is added with an explicit term, its access expiry is updated immediately from the server time. Adding it without `accessTerm` preserves its existing expiry, including through a pending account's later email verification. Changing a term never unblocks an account.
+- `GET /api/admin/allowed-emails?page=1&limit=5` returns `accessTerm` (`state`, `unit`, `value`, `appliedAt`) and a `user` object with the linked account's current verification, expiry, blocked timestamp, and access status. `user` is `null` if no account is linked. Pagination defaults to 5 records, accepts limits from 1 to 100, and sorts by email ascending.
+- A list item and the successful POST/PATCH response have this shape (timestamps are ISO 8601; `user` is `null` before a user is linked):
+
+  ```json
+  {
+    "id": "clx123abc0000xyz987",
+    "email": "user@example.com",
+    "createdAt": "2026-12-09T10:00:00.000Z",
+    "accessTerm": {
+      "state": "PENDING",
+      "unit": "DAYS",
+      "value": 14,
+      "appliedAt": null
+    },
+    "user": null
+  }
+  ```
+
+- `PATCH /api/admin/allowed-emails/:id/access-term` accepts the term object directly, for example `{ "unit": "MONTHS", "value": 2 }`. It updates a pending configuration or immediately updates the linked verified user's expiry. For an unverified linked account, the term remains pending until verification.
+- If a linked account is deleted, the applied marker remains, so registering the same email again does not automatically restart the old term. Explicitly patching the allowlist entry resets it to pending for the next registration.
+- `DELETE /api/admin/allowed-emails/:id` removes the allowlist entry and pending configuration only; it does not change an existing user's access, block state, or sessions.
+
+Invalid term payloads return `400` (positive safe-integer `value` required for `DAYS`/`MONTHS`; `value` is forbidden for `UNLIMITED`); a duplicate email returns `409`; a missing allowlist ID returns `404`. Assigning or changing a term for `ADMIN_EMAIL` returns `403`, for example `{ "statusCode": 403, "error": "Forbidden", "code": "ADMIN_ACCOUNT_PROTECTED", "message": "The administrator account cannot be assigned an access term." }`. A user blocked or expired under an assigned term is rejected by backend access checks with `ACCOUNT_BLOCKED` or `ACCESS_EXPIRED` respectively.
+
 ## Run in Docker
 
 To run both the API and the database in Docker:

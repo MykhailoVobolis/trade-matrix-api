@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { withEmailLockTransaction } from '../prisma/transaction.util';
 
 export type CreateAuthUserInput = {
   email: string;
@@ -225,6 +226,13 @@ export class AuthRepository {
     @Inject(PrismaClient) private readonly prisma: AuthPrismaClient,
   ) {}
 
+  withEmailTransaction<T>(
+    normalizedEmail: string,
+    operation: (transaction: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return withEmailLockTransaction(this.prisma, normalizedEmail, operation);
+  }
+
   findExistingUserByEmail(email: string): Promise<ExistingUserLookup | null> {
     return this.prisma.user.findUnique({
       where: { email },
@@ -239,15 +247,21 @@ export class AuthRepository {
     });
   }
 
-  findAuthUserByEmail(email: string): Promise<AuthUserRecord | null> {
-    return this.prisma.user.findUnique({
+  findAuthUserByEmail(
+    email: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<AuthUserRecord | null> {
+    return (transaction ?? this.prisma).user.findUnique({
       where: { email },
       select: authUserSelect,
     });
   }
 
-  findAuthUserByGoogleId(googleId: string): Promise<AuthUserRecord | null> {
-    return this.prisma.user.findUnique({
+  findAuthUserByGoogleId(
+    googleId: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<AuthUserRecord | null> {
+    return (transaction ?? this.prisma).user.findUnique({
       where: { googleId },
       select: authUserSelect,
     });
@@ -262,8 +276,9 @@ export class AuthRepository {
 
   createGoogleAuthUser(
     data: CreateGoogleAuthUserInput,
+    transaction?: Prisma.TransactionClient,
   ): Promise<AuthUserRecord> {
-    return this.prisma.user.create({
+    return (transaction ?? this.prisma).user.create({
       data,
       select: authUserSelect,
     });
@@ -305,8 +320,11 @@ export class AuthRepository {
     });
   }
 
-  markEmailAsVerified(userId: string): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
+  markEmailAsVerified(
+    userId: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<AuthUserRecord> {
+    return (transaction ?? this.prisma).user.update({
       where: { id: userId },
       data: {
         emailVerified: true,
@@ -343,8 +361,9 @@ export class AuthRepository {
   linkGoogleAuthUser(
     userId: string,
     data: LinkGoogleAuthUserInput,
+    transaction?: Prisma.TransactionClient,
   ): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
+    return (transaction ?? this.prisma).user.update({
       where: { id: userId },
       data,
       select: authUserSelect,

@@ -1,6 +1,7 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsEmail } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
+import { IsEmail, IsObject, ValidateIf, ValidateNested } from 'class-validator';
+import { AccessTermInputDto } from './access-term-input.dto';
 
 export class AddAllowedEmailDto {
   @ApiProperty({ example: 'user@example.com' })
@@ -9,4 +10,11 @@ export class AddAllowedEmailDto {
   )
   @IsEmail()
   email: string;
+
+  @ApiPropertyOptional({ type: AccessTermInputDto })
+  @ValidateIf((dto: AddAllowedEmailDto) => dto.accessTerm !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => AccessTermInputDto)
+  accessTerm?: AccessTermInputDto;
 }

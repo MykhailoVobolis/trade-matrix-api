@@ -7,12 +7,7 @@ import {
   Min,
   ValidateIf,
 } from 'class-validator';
-
-export enum AccessTermUnit {
-  DAYS = 'DAYS',
-  MONTHS = 'MONTHS',
-  UNLIMITED = 'UNLIMITED',
-}
+import { AccessTermUnit } from '../types/access-term.type';
 
 export class UpdateAccessTermDto {
   @ApiProperty({ enum: AccessTermUnit, example: AccessTermUnit.DAYS })

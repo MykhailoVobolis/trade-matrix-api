@@ -9,13 +9,14 @@ import { MessageResponseDto } from '../auth/dto/message-response.dto';
 import { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  calculateAccessExpiresAt,
+  getUserAccessStatus,
+} from './access-term.util';
 import { AdminUserAccessResponseDto } from './dto/admin-user-access-response.dto';
 import { ListAdminUsersQueryDto } from './dto/list-admin-users-query.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import {
-  AccessTermUnit,
-  UpdateAccessTermDto,
-} from './dto/update-access-term.dto';
+import { UpdateAccessTermDto } from './dto/update-access-term.dto';
 import { UserRepository } from './user.repository';
 import { UploadedAvatarFile } from './types/uploaded-avatar-file.type';
 import type { UserAccessStatus } from './types/user-access-status.type';
@@ -110,10 +111,11 @@ export class UserService {
     const target = await this.getAdminUserTarget(userId);
     this.assertUserCanBeManaged(target);
 
-    const accessExpiresAt =
-      dto.unit === AccessTermUnit.UNLIMITED
-        ? this.assertUnlimitedTermHasNoValue(dto)
-        : this.calculateAccessExpiry(dto);
+    const accessExpiresAt = calculateAccessExpiresAt(
+      dto.unit,
+      dto.value,
+      new Date(),
+    );
     const updatedUser = await this.userRepository.updateAccessExpiresAt(
       userId,
       accessExpiresAt,
@@ -223,9 +225,10 @@ export class UserService {
       await this.cloudinaryService.deleteImage(currentUser.avatarPublicId);
     }
 
-    await this.prisma.user.delete({
-      where: { id: user.userId },
-    });
+    await this.userRepository.deleteUserByIdWithEmailLock(
+      user.userId,
+      this.accessControlService.normalizeEmail(currentUser.email),
+    );
 
     return {
       message: 'Account deleted successfully.',
@@ -259,67 +262,12 @@ export class UserService {
     }
   }
 
-  private assertUnlimitedTermHasNoValue(dto: UpdateAccessTermDto): null {
-    if (dto.value !== undefined) {
-      throw new BadRequestException(
-        'The value field is not allowed for an unlimited access term',
-      );
-    }
-
-    return null;
-  }
-
-  private calculateAccessExpiry(dto: UpdateAccessTermDto): Date {
-    const value = dto.value;
-    if (
-      typeof value !== 'number' ||
-      !Number.isSafeInteger(value) ||
-      value < 1
-    ) {
-      throw new BadRequestException(
-        'The access term value must be a positive safe integer',
-      );
-    }
-
-    const now = new Date();
-    let expiresAt: Date;
-
-    if (dto.unit === AccessTermUnit.DAYS) {
-      expiresAt = new Date(now.getTime() + value * 24 * 60 * 60 * 1000);
-    } else {
-      const targetMonth = now.getUTCMonth() + value;
-      const targetYear = now.getUTCFullYear() + Math.floor(targetMonth / 12);
-      const normalizedMonth = targetMonth % 12;
-      const lastDayOfTargetMonth = new Date(
-        Date.UTC(targetYear, normalizedMonth + 1, 0),
-      ).getUTCDate();
-
-      expiresAt = new Date(now);
-      expiresAt.setUTCDate(1);
-      expiresAt.setUTCFullYear(targetYear);
-      expiresAt.setUTCMonth(normalizedMonth);
-      expiresAt.setUTCDate(Math.min(now.getUTCDate(), lastDayOfTargetMonth));
-    }
-
-    if (!Number.isFinite(expiresAt.getTime())) {
-      throw new BadRequestException('The requested access term is too large');
-    }
-
-    return expiresAt;
-  }
-
   private getAccessStatus(
     accessExpiresAt: Date | null,
     blockedAt: Date | null,
     now: Date,
   ): UserAccessStatus {
-    if (blockedAt) {
-      return 'BLOCKED';
-    }
-    if (accessExpiresAt && now.getTime() >= accessExpiresAt.getTime()) {
-      return 'EXPIRED';
-    }
-    return accessExpiresAt ? 'ACTIVE' : 'UNLIMITED';
+    return getUserAccessStatus(accessExpiresAt, blockedAt, now);
   }
 
   private toAdminUserAccessResponse(

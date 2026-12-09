@@ -7,8 +7,19 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
-import { AccessControlRepository } from './access-control.repository';
 import { UserRole } from '../auth/types/user-role.type';
+import {
+  calculateAccessExpiresAt,
+  getUserAccessStatus,
+} from '../user/access-term.util';
+import {
+  AccessTermInput,
+  AccessTermUnit,
+} from '../user/types/access-term.type';
+import {
+  AccessControlRepository,
+  AllowedEmailAdminRecord,
+} from './access-control.repository';
 
 export type RegistrationMode = 'RESTRICTED' | 'OPEN';
 
@@ -61,13 +72,54 @@ export class AccessControlService {
       this.repository.countAllowedEmails(),
     ]);
 
-    return { items, total, page, limit };
+    return {
+      items: items.map((item) => this.toAllowedEmailResponse(item)),
+      total,
+      page,
+      limit,
+    };
   }
 
-  async addAllowedEmail(email: string) {
+  async addAllowedEmail(email: string, accessTerm?: AccessTermInput) {
+    const normalizedEmail = this.normalizeEmail(email);
+    if (accessTerm && normalizedEmail === this.getAdminEmail()) {
+      this.throwAdminAccountProtected();
+    }
+
+    const isExplicitTerm = accessTerm !== undefined;
+    const term = accessTerm ?? { unit: AccessTermUnit.UNLIMITED };
+    this.calculateAccessExpiry(term, new Date());
     try {
-      return await this.repository.createAllowedEmail(
-        this.normalizeEmail(email),
+      return await this.repository.withEmailTransaction(
+        normalizedEmail,
+        async (transaction) => {
+          const user = await this.repository.findUserByEmail(
+            normalizedEmail,
+            transaction,
+          );
+          const now = new Date();
+          const isVerified = Boolean(user?.emailVerified);
+
+          if (user && isVerified && accessTerm) {
+            await this.repository.updateUserAccessExpiresAt(
+              user.id,
+              this.calculateAccessExpiry(term, now),
+              transaction,
+            );
+          }
+
+          const record = await this.repository.createAllowedEmail(
+            normalizedEmail,
+            term,
+            {
+              explicit: isExplicitTerm,
+              appliedAt: isVerified ? now : null,
+              userId: user?.id ?? null,
+            },
+            transaction,
+          );
+          return this.toAllowedEmailResponse(record);
+        },
       );
     } catch (error) {
       if (
@@ -80,24 +132,82 @@ export class AccessControlService {
     }
   }
 
+  async updateAllowedEmailAccessTerm(id: string, accessTerm: AccessTermInput) {
+    const result = await this.repository.withAllowedEmailTransaction(
+      id,
+      async (transaction, existing) => {
+        if (this.normalizeEmail(existing.email) === this.getAdminEmail()) {
+          this.throwAdminAccountProtected();
+        }
+
+        const now = new Date();
+        const user = await this.repository.findUserByEmail(
+          existing.email,
+          transaction,
+        );
+        const verifiedUser = user?.emailVerified ? user : null;
+        const accessExpiresAt = this.calculateAccessExpiry(accessTerm, now);
+
+        if (verifiedUser) {
+          await this.repository.updateUserAccessExpiresAt(
+            verifiedUser.id,
+            accessExpiresAt,
+            transaction,
+          );
+        }
+
+        const record = await this.repository.updateAllowedEmailAccessTerm(
+          id,
+          accessTerm,
+          {
+            appliedAt: verifiedUser ? now : null,
+            userId: user?.id ?? null,
+          },
+          transaction,
+        );
+        return this.toAllowedEmailResponse(record);
+      },
+    );
+
+    if (!result) {
+      throw new NotFoundException('Allowed email not found');
+    }
+    return result;
+  }
+
   async removeAllowedEmail(id: string) {
-    const result = await this.repository.deleteAllowedEmail(id);
-    if (result.count === 0) {
+    const result = await this.repository.withAllowedEmailTransaction(
+      id,
+      async (transaction) =>
+        this.repository.deleteAllowedEmail(id, transaction),
+    );
+    if (!result || result.count === 0) {
       throw new NotFoundException('Allowed email not found');
     }
     return { message: 'Allowed email removed successfully.' };
   }
 
-  async isEmailAllowed(email: string): Promise<boolean> {
+  async isEmailAllowed(
+    email: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<boolean> {
     const normalizedEmail = this.normalizeEmail(email);
     if (normalizedEmail === this.getAdminEmail()) {
       return true;
     }
-    if ((await this.getRegistrationMode()) === 'OPEN') {
+    if (transaction) {
+      const policy = await this.repository.findRegistrationPolicy(transaction);
+      if ((policy?.mode ?? 'RESTRICTED') === 'OPEN') {
+        return true;
+      }
+    } else if ((await this.getRegistrationMode()) === 'OPEN') {
       return true;
     }
     return Boolean(
-      await this.repository.findAllowedEmailByEmail(normalizedEmail),
+      await this.repository.findAllowedEmailByEmail(
+        normalizedEmail,
+        transaction,
+      ),
     );
   }
 
@@ -107,8 +217,11 @@ export class AccessControlService {
       : 'USER';
   }
 
-  async assertRegistrationAllowed(email: string): Promise<void> {
-    if (await this.isEmailAllowed(email)) {
+  async assertRegistrationAllowed(
+    email: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<void> {
+    if (await this.isEmailAllowed(email, transaction)) {
       return;
     }
     throw new ForbiddenException({
@@ -118,6 +231,59 @@ export class AccessControlService {
       message:
         'Registration is restricted. Contact the administrator to request access.',
     });
+  }
+
+  async applyPendingAccessTerm(
+    email: string,
+    userId: string,
+    transaction: Prisma.TransactionClient,
+    now = new Date(),
+  ): Promise<void> {
+    const normalizedEmail = this.normalizeEmail(email);
+    const allowedEmail = await this.repository.findAllowedEmailByEmail(
+      normalizedEmail,
+      transaction,
+    );
+    if (!allowedEmail) {
+      return;
+    }
+
+    if (allowedEmail.accessTermAppliedAt) {
+      if (!allowedEmail.userId) {
+        await this.repository.linkUserToAllowedEmail(
+          allowedEmail.id,
+          userId,
+          transaction,
+        );
+      }
+      return;
+    }
+
+    const accessTerm: AccessTermInput =
+      allowedEmail.accessTermUnit === 'UNLIMITED'
+        ? { unit: AccessTermUnit.UNLIMITED }
+        : {
+            unit: allowedEmail.accessTermUnit as
+              AccessTermUnit.DAYS | AccessTermUnit.MONTHS,
+            value: Number(allowedEmail.accessTermValue),
+          };
+    const isAdmin = normalizedEmail === this.getAdminEmail();
+    if (!isAdmin && allowedEmail.accessTermExplicit) {
+      await this.repository.updateUserAccessExpiresAt(
+        userId,
+        this.calculateAccessExpiry(accessTerm, now),
+        transaction,
+      );
+    }
+    const marked = await this.repository.markAllowedEmailTermApplied(
+      allowedEmail.id,
+      userId,
+      now,
+      transaction,
+    );
+    if (marked.count !== 1) {
+      throw new ConflictException('Allowed email access term changed');
+    }
   }
 
   async assertUserAccess(
@@ -134,6 +300,54 @@ export class AccessControlService {
     }
 
     return this.assertAccountStatus(identity, now);
+  }
+
+  private calculateAccessExpiry(accessTerm: AccessTermInput, now: Date) {
+    const value =
+      accessTerm.unit === AccessTermUnit.UNLIMITED
+        ? undefined
+        : accessTerm.value;
+    return calculateAccessExpiresAt(accessTerm.unit, value, now);
+  }
+
+  private toAllowedEmailResponse(record: AllowedEmailAdminRecord) {
+    const now = new Date();
+    return {
+      id: record.id,
+      email: record.email,
+      createdAt: record.createdAt,
+      accessTerm: {
+        state: record.accessTermAppliedAt ? 'APPLIED' : 'PENDING',
+        unit: record.accessTermUnit,
+        value:
+          record.accessTermValue === null
+            ? null
+            : Number(record.accessTermValue),
+        appliedAt: record.accessTermAppliedAt,
+      },
+      user: record.user
+        ? {
+            id: record.user.id,
+            emailVerified: record.user.emailVerified,
+            accessExpiresAt: record.user.accessExpiresAt,
+            blockedAt: record.user.blockedAt,
+            accessStatus: getUserAccessStatus(
+              record.user.accessExpiresAt,
+              record.user.blockedAt,
+              now,
+            ),
+          }
+        : null,
+    };
+  }
+
+  private throwAdminAccountProtected(): never {
+    throw new ForbiddenException({
+      statusCode: 403,
+      error: 'Forbidden',
+      code: 'ADMIN_ACCOUNT_PROTECTED',
+      message: 'The administrator account cannot be assigned an access term.',
+    });
   }
 
   private assertAccountStatus(

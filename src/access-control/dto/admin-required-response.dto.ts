@@ -7,8 +7,8 @@ export class AdminRequiredResponseDto {
   @ApiProperty({ example: 'Forbidden' })
   error: string;
 
-  @ApiProperty({ example: 'ADMIN_REQUIRED' })
-  code: string;
+  @ApiProperty({ example: 'ADMIN_REQUIRED', enum: ['ADMIN_REQUIRED'] })
+  code: 'ADMIN_REQUIRED';
 
   @ApiProperty({ example: 'Administrator access is required.' })
   message: string;

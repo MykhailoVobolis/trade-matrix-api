@@ -251,7 +251,53 @@ export class AuthService {
       throw new UnauthorizedException('Invalid verification code');
     }
 
-    const verifiedUser = await this.authRepository.markEmailAsVerified(user.id);
+    const verifiedUser = await this.authRepository.withEmailTransaction(
+      normalizedEmail,
+      async (transaction) => {
+        await this.accessControlService.assertRegistrationAllowed(
+          normalizedEmail,
+          transaction,
+        );
+
+        const currentUser = await this.authRepository.findAuthUserByEmail(
+          normalizedEmail,
+          transaction,
+        );
+        if (
+          !currentUser?.passwordHash ||
+          !currentUser.emailVerificationCodeHash
+        ) {
+          throw new UnauthorizedException('Invalid verification code');
+        }
+        if (currentUser.emailVerified) {
+          throw new ConflictException('Email is already verified');
+        }
+        this.assertEmailVerificationRateLimit(currentUser);
+        if (
+          currentUser.emailVerificationCodeHash !==
+          user.emailVerificationCodeHash
+        ) {
+          throw new UnauthorizedException('Invalid verification code');
+        }
+        if (
+          !currentUser.emailVerificationCodeExpiresAt ||
+          currentUser.emailVerificationCodeExpiresAt.getTime() <= Date.now()
+        ) {
+          throw new UnauthorizedException('Verification code has expired');
+        }
+
+        const verified = await this.authRepository.markEmailAsVerified(
+          currentUser.id,
+          transaction,
+        );
+        await this.accessControlService.applyPendingAccessTerm(
+          normalizedEmail,
+          verified.id,
+          transaction,
+        );
+        return verified;
+      },
+    );
 
     return this.issueAuthResponse(
       {
@@ -640,54 +686,108 @@ export class AuthService {
       return this.completePrimaryAuthentication(existingGoogleUser, context);
     }
 
-    const existingEmailUser =
-      await this.authRepository.findAuthUserByEmail(normalizedEmail);
+    const authentication = await this.authRepository.withEmailTransaction(
+      normalizedEmail,
+      async (transaction) => {
+        const linkedGoogleUser =
+          await this.authRepository.findAuthUserByGoogleId(
+            googleUser.googleId,
+            transaction,
+          );
+        if (linkedGoogleUser) {
+          if (this.normalizeEmail(linkedGoogleUser.email) !== normalizedEmail) {
+            throw new ConflictException(
+              'Google account email no longer matches the linked account',
+            );
+          }
+          await this.accessControlService.assertUserAccess(
+            linkedGoogleUser.id,
+            transaction,
+          );
+          return { user: linkedGoogleUser, created: false };
+        }
 
-    if (existingEmailUser) {
-      if (existingEmailUser.emailVerified) {
-        await this.accessControlService.assertUserAccess(existingEmailUser.id);
-      } else {
+        const existingEmailUser = await this.authRepository.findAuthUserByEmail(
+          normalizedEmail,
+          transaction,
+        );
+
+        if (existingEmailUser) {
+          if (existingEmailUser.emailVerified) {
+            await this.accessControlService.assertUserAccess(
+              existingEmailUser.id,
+              transaction,
+            );
+          } else {
+            await this.accessControlService.assertRegistrationAllowed(
+              normalizedEmail,
+              transaction,
+            );
+          }
+
+          if (
+            existingEmailUser.googleId &&
+            existingEmailUser.googleId !== googleUser.googleId
+          ) {
+            throw new ConflictException(
+              'This email is already linked to another Google account',
+            );
+          }
+
+          const linkedUser = await this.authRepository.linkGoogleAuthUser(
+            existingEmailUser.id,
+            {
+              googleId: googleUser.googleId,
+              emailVerified: true,
+            },
+            transaction,
+          );
+
+          if (!existingEmailUser.emailVerified) {
+            await this.accessControlService.applyPendingAccessTerm(
+              normalizedEmail,
+              linkedUser.id,
+              transaction,
+            );
+          }
+
+          return { user: linkedUser, created: false };
+        }
+
         await this.accessControlService.assertRegistrationAllowed(
           normalizedEmail,
+          transaction,
         );
-      }
 
-      if (
-        existingEmailUser.googleId &&
-        existingEmailUser.googleId !== googleUser.googleId
-      ) {
-        throw new ConflictException(
-          'This email is already linked to another Google account',
+        const createdUser = await this.authRepository.createGoogleAuthUser(
+          {
+            email: normalizedEmail,
+            googleId: googleUser.googleId,
+            authProvider: 'google',
+            emailVerified: true,
+            firstName: googleUser.firstName.trim(),
+            lastName: googleUser.lastName.trim(),
+            avatarUrl: googleUser.avatarUrl,
+          },
+          transaction,
         );
-      }
+        await this.accessControlService.applyPendingAccessTerm(
+          normalizedEmail,
+          createdUser.id,
+          transaction,
+        );
+        return { user: createdUser, created: true };
+      },
+    );
 
-      const linkedUser = await this.authRepository.linkGoogleAuthUser(
-        existingEmailUser.id,
-        {
-          googleId: googleUser.googleId,
-          emailVerified: true,
-        },
-      );
-
-      return this.completePrimaryAuthentication(linkedUser, context);
+    if (!authentication.created) {
+      return this.completePrimaryAuthentication(authentication.user, context);
     }
-
-    await this.accessControlService.assertRegistrationAllowed(normalizedEmail);
-
-    const createdUser = await this.authRepository.createGoogleAuthUser({
-      email: normalizedEmail,
-      googleId: googleUser.googleId,
-      authProvider: 'google',
-      emailVerified: true,
-      firstName: googleUser.firstName.trim(),
-      lastName: googleUser.lastName.trim(),
-      avatarUrl: googleUser.avatarUrl,
-    });
 
     return this.issueAuthResponse(
       {
-        sub: createdUser.id,
-        email: createdUser.email,
+        sub: authentication.user.id,
+        email: authentication.user.email,
         sessionId: randomUUID(),
       },
       context,

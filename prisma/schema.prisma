@@ -33,6 +33,12 @@ enum RegistrationMode {
   OPEN
 }
 
+enum AllowedEmailAccessTermUnit {
+  UNLIMITED
+  DAYS
+  MONTHS
+}
+
 model RegistrationPolicy {
   id        String           @id @default("default")
   mode      RegistrationMode @default(RESTRICTED)
@@ -42,9 +48,15 @@ model RegistrationPolicy {
 }
 
 model AllowedEmail {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  createdAt DateTime @default(now()) @map("created_at")
+  id                  String                     @id @default(cuid())
+  email               String                     @unique
+  accessTermUnit      AllowedEmailAccessTermUnit @default(UNLIMITED) @map("access_term_unit")
+  accessTermValue     BigInt?                    @map("access_term_value")
+  accessTermExplicit  Boolean                    @default(false) @map("access_term_explicit")
+  accessTermAppliedAt DateTime?                  @map("access_term_applied_at")
+  userId              String?                    @unique @map("user_id")
+  user                User?                      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt           DateTime                   @default(now()) @map("created_at")
 
   @@map("allowed_emails")
 }
@@ -75,6 +87,7 @@ model User {
   avatarPublicId      String?
   passwordHash        String?
   passwordResets      PasswordReset[]
+  allowedEmail        AllowedEmail?
   registryImports     RegistryImport[]
   registryRecords     RegistryRecord[]
   sessions            Session[]

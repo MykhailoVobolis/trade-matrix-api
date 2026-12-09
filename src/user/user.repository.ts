@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { withEmailLockTransaction } from '../prisma/transaction.util';
 
 @Injectable()
 export class UserRepository {
@@ -91,6 +92,19 @@ export class UserRepository {
         blockedAt: true,
       },
     });
+  }
+
+  async deleteUserByIdWithEmailLock(
+    userId: string,
+    normalizedEmail: string,
+  ): Promise<void> {
+    await withEmailLockTransaction(
+      this.prisma,
+      normalizedEmail,
+      async (transaction) => {
+        await transaction.user.delete({ where: { id: userId } });
+      },
+    );
   }
 
   setBlockedAt(userId: string, blockedAt: Date | null) {
