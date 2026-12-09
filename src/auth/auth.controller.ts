@@ -628,12 +628,19 @@ export class AuthController {
   private getGoogleSuccessRedirectUrl(): string {
     return (
       this.configService.get<string>('GOOGLE_AUTH_SUCCESS_REDIRECT_URL') ||
-      'http://localhost:3000/auth/success'
+      'http://localhost:3000/app'
+    );
+  }
+
+  private getGoogleErrorRedirectUrl(): string {
+    return (
+      this.configService.get<string>('GOOGLE_AUTH_ERROR_REDIRECT_URL') ||
+      'http://localhost:3000/app/sign-in'
     );
   }
 
   private buildGoogleErrorRedirectUrl(code: string, message: string): string {
-    const target = this.getGoogleSuccessRedirectUrl();
+    const target = this.getGoogleErrorRedirectUrl();
     const [path, ...fragmentParts] = target.split('#');
     const separator = path.includes('?') ? '&' : '?';
     const query = new URLSearchParams({ error: code, message }).toString();

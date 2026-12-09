@@ -40,7 +40,7 @@ Swagger is available at `http://localhost:8000/docs`.
 
 Registration starts in restricted mode. Add `ADMIN_EMAIL` as the email of the first administrator. In restricted mode, other email addresses must be added to the allowed list through the admin API before registration. The paginated allowlist endpoint defaults to 5 records per page (frontend may pass `limit` from 1 to 100). A blocked signup returns `403` with code `REGISTRATION_RESTRICTED` and instructs the user to contact the administrator.
 
-When Google registration is restricted, the OAuth callback redirects to `GOOGLE_AUTH_SUCCESS_REDIRECT_URL` with `error=REGISTRATION_RESTRICTED` and a message for the user interface. A blocked or expired Google account redirects with `error=ACCOUNT_BLOCKED` or `error=ACCESS_EXPIRED`.
+Google OAuth uses separate frontend redirects. Successful authentication sets the refresh cookie and redirects to `GOOGLE_AUTH_SUCCESS_REDIRECT_URL` (default `http://localhost:3000/app`). Access denials redirect to `GOOGLE_AUTH_ERROR_REDIRECT_URL` (default `http://localhost:3000/app/sign-in`) with URL-encoded `error` and `message` query parameters. The error codes include `REGISTRATION_RESTRICTED`, `ACCOUNT_BLOCKED`, and `ACCESS_EXPIRED`; the sign-in page should display the message and must not attempt to restore a session for these error redirects.
 
 ## Per-user access administration
 
@@ -129,7 +129,8 @@ BREVO_API_KEY=
 GOOGLE_AUTH_CLIENT_ID=
 GOOGLE_AUTH_CLIENT_SECRET=
 GOOGLE_AUTH_CALLBACK_URL=
-GOOGLE_AUTH_SUCCESS_REDIRECT_URL=
+GOOGLE_AUTH_SUCCESS_REDIRECT_URL=http://localhost:3000/app
+GOOGLE_AUTH_ERROR_REDIRECT_URL=http://localhost:3000/app/sign-in
 GOOGLE_AUTH_TWO_FACTOR_REDIRECT_URL=
 
 CLOUD_NAME=
