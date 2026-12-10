@@ -633,10 +633,21 @@ export class AuthController {
   }
 
   private getGoogleErrorRedirectUrl(): string {
-    return (
-      this.configService.get<string>('GOOGLE_AUTH_ERROR_REDIRECT_URL') ||
-      'http://localhost:3000/app/sign-in'
+    const configuredErrorRedirectUrl = this.configService.get<string>(
+      'GOOGLE_AUTH_ERROR_REDIRECT_URL',
     );
+    if (configuredErrorRedirectUrl) {
+      return configuredErrorRedirectUrl;
+    }
+
+    try {
+      return new URL(
+        '/app/sign-in',
+        this.getGoogleSuccessRedirectUrl(),
+      ).toString();
+    } catch {
+      return 'http://localhost:3000/app/sign-in';
+    }
   }
 
   private buildGoogleErrorRedirectUrl(code: string, message: string): string {
