@@ -18,6 +18,7 @@ import { ListAdminUsersQueryDto } from './dto/list-admin-users-query.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { UpdateAccessTermDto } from './dto/update-access-term.dto';
 import { UserRepository } from './user.repository';
+import { escapePostgresLikePattern } from './search.util';
 import { UploadedAvatarFile } from './types/uploaded-avatar-file.type';
 import type { UserAccessStatus } from './types/user-access-status.type';
 
@@ -38,7 +39,9 @@ export class UserService {
         },
         NOT: {
           email: {
-            equals: this.accessControlService.getAdminEmail(),
+            equals: escapePostgresLikePattern(
+              this.accessControlService.getAdminEmail(),
+            ),
             mode: 'insensitive',
           },
           emailVerified: true,

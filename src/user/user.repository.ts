@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { withEmailLockTransaction } from '../prisma/transaction.util';
+import { escapePostgresLikePattern } from './search.util';
 
 @Injectable()
 export class UserRepository {
@@ -14,10 +15,18 @@ export class UserRepository {
     now: Date,
     search?: string,
   ) {
-    const searchTerms = search?.trim().split(/\s+/).filter(Boolean) ?? [];
+    const searchTerms =
+      search
+        ?.trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(escapePostgresLikePattern) ?? [];
     const where: Prisma.UserWhereInput = {
       NOT: {
-        email: { equals: adminEmail, mode: 'insensitive' as const },
+        email: {
+          equals: escapePostgresLikePattern(adminEmail),
+          mode: 'insensitive' as const,
+        },
         emailVerified: true,
       },
       ...(searchTerms.length > 0

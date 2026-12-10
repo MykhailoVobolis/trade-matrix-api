@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { withEmailLockTransaction } from '../prisma/transaction.util';
+import { withRegistrationEmailLockTransaction } from '../prisma/transaction.util';
 
 export type CreateAuthUserInput = {
   email: string;
@@ -226,11 +226,15 @@ export class AuthRepository {
     @Inject(PrismaClient) private readonly prisma: AuthPrismaClient,
   ) {}
 
-  withEmailTransaction<T>(
+  withRegistrationEmailTransaction<T>(
     normalizedEmail: string,
     operation: (transaction: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    return withEmailLockTransaction(this.prisma, normalizedEmail, operation);
+    return withRegistrationEmailLockTransaction(
+      this.prisma,
+      normalizedEmail,
+      operation,
+    );
   }
 
   findExistingUserByEmail(email: string): Promise<ExistingUserLookup | null> {
@@ -267,8 +271,11 @@ export class AuthRepository {
     });
   }
 
-  createAuthUser(data: CreateAuthUserInput): Promise<AuthUserRecord> {
-    return this.prisma.user.create({
+  createAuthUser(
+    data: CreateAuthUserInput,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<AuthUserRecord> {
+    return (transaction ?? this.prisma).user.create({
       data,
       select: authUserSelect,
     });
@@ -312,8 +319,9 @@ export class AuthRepository {
   updatePendingAuthUser(
     userId: string,
     data: UpdatePendingAuthUserInput,
+    transaction?: Prisma.TransactionClient,
   ): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
+    return (transaction ?? this.prisma).user.update({
       where: { id: userId },
       data,
       select: authUserSelect,
@@ -340,8 +348,9 @@ export class AuthRepository {
   updateEmailVerificationCode(
     userId: string,
     data: UpdateEmailVerificationCodeInput,
+    transaction?: Prisma.TransactionClient,
   ): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
+    return (transaction ?? this.prisma).user.update({
       where: { id: userId },
       data,
       select: authUserSelect,

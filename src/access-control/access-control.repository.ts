@@ -4,7 +4,10 @@ import {
   AccessTermInput,
   AccessTermUnit,
 } from '../user/types/access-term.type';
-import { withEmailLockTransaction } from '../prisma/transaction.util';
+import {
+  withEmailLockTransaction,
+  withRegistrationPolicyLockTransaction,
+} from '../prisma/transaction.util';
 import { PrismaService } from '../prisma/prisma.service';
 
 const allowedEmailAdminSelect = {
@@ -42,11 +45,13 @@ export class AccessControlRepository {
   }
 
   setRegistrationMode(mode: 'RESTRICTED' | 'OPEN') {
-    return this.prisma.registrationPolicy.upsert({
-      where: { id: 'default' },
-      create: { id: 'default', mode },
-      update: { mode },
-    });
+    return withRegistrationPolicyLockTransaction(this.prisma, (transaction) =>
+      transaction.registrationPolicy.upsert({
+        where: { id: 'default' },
+        create: { id: 'default', mode },
+        update: { mode },
+      }),
+    );
   }
 
   listAllowedEmails(
