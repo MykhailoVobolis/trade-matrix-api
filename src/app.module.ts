@@ -10,12 +10,16 @@ import { AppService } from './app.service';
 import { PrismaModule } from './prisma/prisma.module';
 import { RegistryImportModule } from './registry-import/registry-import.module';
 import { UserModule } from './user/user.module';
+import { AccessControlModule } from './access-control/access-control.module';
+import { validateEnvironment } from './config/validate-environment';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      validate: validateEnvironment,
     }),
+    AccessControlModule,
     BuyersModule,
     OverviewModule,
     ProductsModule,

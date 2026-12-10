@@ -1,13 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { AuthUserProfile } from './types/auth-user-profile.type';
+import { withRegistrationEmailLockTransaction } from '../prisma/transaction.util';
 
 export type CreateAuthUserInput = {
   email: string;
   firstName: string;
   lastName: string;
   passwordHash: string;
-  role?: 'member' | 'admin';
   emailVerificationCodeHash: string;
   emailVerificationCodeExpiresAt: Date;
   emailVerificationAttemptCount: number;
@@ -21,7 +20,6 @@ export type CreateGoogleAuthUserInput = {
   googleId: string;
   authProvider: 'google';
   emailVerified: boolean;
-  role?: 'member' | 'admin';
   firstName: string;
   lastName: string;
   avatarUrl?: string;
@@ -65,6 +63,11 @@ export type CreateAuthSessionInput = {
   expiresAt: Date;
 };
 
+type AssertUserAccessInTransaction = (
+  transaction: Prisma.TransactionClient,
+  now: Date,
+) => Promise<void>;
+
 const existingUserLookupSelect = {
   id: true,
   email: true,
@@ -91,7 +94,6 @@ const authUserSelect = {
   totpSecret: true,
   firstName: true,
   lastName: true,
-  role: true,
   avatarUrl: true,
   avatarPublicId: true,
   passwordHash: true,
@@ -109,11 +111,15 @@ export type AuthUserRecord = Prisma.UserGetPayload<{
 const authUserProfileSelect = {
   id: true,
   email: true,
+  emailVerified: true,
   firstName: true,
   lastName: true,
-  role: true,
   avatarUrl: true,
 } satisfies Prisma.UserSelect;
+
+export type AuthUserProfileRecord = Prisma.UserGetPayload<{
+  select: typeof authUserProfileSelect;
+}>;
 
 const twoFactorSettingsSelect = {
   isTwoFactorEnabled: true,
@@ -179,6 +185,7 @@ const twoFactorChallengeSelect = {
   user: {
     select: {
       email: true,
+      emailVerified: true,
       totpSecret: true,
     },
   },
@@ -210,7 +217,7 @@ export type PasswordResetRecord = Prisma.PasswordResetGetPayload<{
 
 type AuthPrismaClient = Pick<
   PrismaClient,
-  'user' | 'session' | 'passwordReset' | 'twoFactorChallenge'
+  '$transaction' | 'user' | 'session' | 'passwordReset' | 'twoFactorChallenge'
 >;
 
 @Injectable()
@@ -218,6 +225,17 @@ export class AuthRepository {
   constructor(
     @Inject(PrismaClient) private readonly prisma: AuthPrismaClient,
   ) {}
+
+  withRegistrationEmailTransaction<T>(
+    normalizedEmail: string,
+    operation: (transaction: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return withRegistrationEmailLockTransaction(
+      this.prisma,
+      normalizedEmail,
+      operation,
+    );
+  }
 
   findExistingUserByEmail(email: string): Promise<ExistingUserLookup | null> {
     return this.prisma.user.findUnique({
@@ -233,22 +251,31 @@ export class AuthRepository {
     });
   }
 
-  findAuthUserByEmail(email: string): Promise<AuthUserRecord | null> {
-    return this.prisma.user.findUnique({
+  findAuthUserByEmail(
+    email: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<AuthUserRecord | null> {
+    return (transaction ?? this.prisma).user.findUnique({
       where: { email },
       select: authUserSelect,
     });
   }
 
-  findAuthUserByGoogleId(googleId: string): Promise<AuthUserRecord | null> {
-    return this.prisma.user.findUnique({
+  findAuthUserByGoogleId(
+    googleId: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<AuthUserRecord | null> {
+    return (transaction ?? this.prisma).user.findUnique({
       where: { googleId },
       select: authUserSelect,
     });
   }
 
-  createAuthUser(data: CreateAuthUserInput): Promise<AuthUserRecord> {
-    return this.prisma.user.create({
+  createAuthUser(
+    data: CreateAuthUserInput,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<AuthUserRecord> {
+    return (transaction ?? this.prisma).user.create({
       data,
       select: authUserSelect,
     });
@@ -256,8 +283,9 @@ export class AuthRepository {
 
   createGoogleAuthUser(
     data: CreateGoogleAuthUserInput,
+    transaction?: Prisma.TransactionClient,
   ): Promise<AuthUserRecord> {
-    return this.prisma.user.create({
+    return (transaction ?? this.prisma).user.create({
       data,
       select: authUserSelect,
     });
@@ -265,24 +293,11 @@ export class AuthRepository {
 
   async findAuthUserProfileById(
     userId: string,
-  ): Promise<AuthUserProfile | null> {
-    const user = await this.prisma.user.findUnique({
+  ): Promise<AuthUserProfileRecord | null> {
+    return this.prisma.user.findUnique({
       where: { id: userId },
       select: authUserProfileSelect,
     });
-
-    if (!user) {
-      return null;
-    }
-
-    return {
-      id: user.id,
-      email: user.email,
-      firstName: user.firstName,
-      lastName: user.lastName,
-      role: user.role,
-      avatarUrl: user.avatarUrl,
-    };
   }
 
   findTwoFactorSettingsByUserId(
@@ -304,16 +319,20 @@ export class AuthRepository {
   updatePendingAuthUser(
     userId: string,
     data: UpdatePendingAuthUserInput,
+    transaction?: Prisma.TransactionClient,
   ): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
+    return (transaction ?? this.prisma).user.update({
       where: { id: userId },
       data,
       select: authUserSelect,
     });
   }
 
-  markEmailAsVerified(userId: string): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
+  markEmailAsVerified(
+    userId: string,
+    transaction?: Prisma.TransactionClient,
+  ): Promise<AuthUserRecord> {
+    return (transaction ?? this.prisma).user.update({
       where: { id: userId },
       data: {
         emailVerified: true,
@@ -329,8 +348,9 @@ export class AuthRepository {
   updateEmailVerificationCode(
     userId: string,
     data: UpdateEmailVerificationCodeInput,
+    transaction?: Prisma.TransactionClient,
   ): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
+    return (transaction ?? this.prisma).user.update({
       where: { id: userId },
       data,
       select: authUserSelect,
@@ -347,19 +367,12 @@ export class AuthRepository {
     });
   }
 
-  promoteUserToAdmin(userId: string): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: { role: 'admin' },
-      select: authUserSelect,
-    });
-  }
-
   linkGoogleAuthUser(
     userId: string,
     data: LinkGoogleAuthUserInput,
+    transaction?: Prisma.TransactionClient,
   ): Promise<AuthUserRecord> {
-    return this.prisma.user.update({
+    return (transaction ?? this.prisma).user.update({
       where: { id: userId },
       data,
       select: authUserSelect,
@@ -400,8 +413,36 @@ export class AuthRepository {
     });
   }
 
-  async createAuthSession(data: CreateAuthSessionInput): Promise<void> {
-    await this.prisma.session.create({ data });
+  createAuthSession(
+    data: CreateAuthSessionInput,
+    assertUserAccess: AssertUserAccessInTransaction,
+    twoFactorChallengeId?: string,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (transaction) => {
+      await this.lockUserForAuthentication(transaction, data.userId);
+      const now = new Date();
+      await assertUserAccess(transaction, now);
+
+      if (twoFactorChallengeId) {
+        const consumedChallenge =
+          await transaction.twoFactorChallenge.updateMany({
+            where: {
+              id: twoFactorChallengeId,
+              userId: data.userId,
+              consumedAt: null,
+              expiresAt: { gt: now },
+            },
+            data: { consumedAt: now },
+          });
+
+        if (consumedChallenge.count !== 1) {
+          return false;
+        }
+      }
+
+      await transaction.session.create({ data });
+      return true;
+    });
   }
 
   findActiveSessionsByUserId(userId: string): Promise<AuthSessionListRecord[]> {
@@ -425,16 +466,33 @@ export class AuthRepository {
 
   async rotateAuthSession(
     sessionId: string,
+    userId: string,
+    currentRefreshTokenHash: string,
     refreshTokenHash: string,
     expiresAt: Date,
-  ): Promise<void> {
-    await this.prisma.session.update({
-      where: { id: sessionId },
-      data: {
-        refreshTokenHash,
-        lastUsedAt: new Date(),
-        expiresAt,
-      },
+    assertUserAccess: AssertUserAccessInTransaction,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (transaction) => {
+      await this.lockUserForAuthentication(transaction, userId);
+      const now = new Date();
+      await assertUserAccess(transaction, now);
+
+      const updated = await transaction.session.updateMany({
+        where: {
+          id: sessionId,
+          userId,
+          refreshTokenHash: currentRefreshTokenHash,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: {
+          refreshTokenHash,
+          lastUsedAt: now,
+          expiresAt,
+        },
+      });
+
+      return updated.count === 1;
     });
   }
 
@@ -468,30 +526,45 @@ export class AuthRepository {
     await this.prisma.passwordReset.create({ data });
   }
 
-  async createTwoFactorChallenge(
+  async replaceTwoFactorChallenge(
     data: CreateTwoFactorChallengeInput,
-  ): Promise<void> {
-    await this.prisma.twoFactorChallenge.create({
-      data: {
-        ...data,
-        method: data.method,
-      },
-    });
-  }
+    assertUserAccess: AssertUserAccessInTransaction,
+    expectedChallengeId?: string,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (transaction) => {
+      await this.lockUserForAuthentication(transaction, data.userId);
+      const now = new Date();
+      await assertUserAccess(transaction, now);
 
-  consumeActiveTwoFactorChallengesByUserId(
-    userId: string,
-    method: 'email' | 'totp',
-  ): Promise<Prisma.BatchPayload> {
-    return this.prisma.twoFactorChallenge.updateMany({
-      where: {
-        userId,
-        method: method,
-        consumedAt: null,
-      },
-      data: {
-        consumedAt: new Date(),
-      },
+      if (expectedChallengeId) {
+        const consumedExpectedChallenge =
+          await transaction.twoFactorChallenge.updateMany({
+            where: {
+              id: expectedChallengeId,
+              userId: data.userId,
+              method: data.method,
+              consumedAt: null,
+              expiresAt: { gt: now },
+            },
+            data: { consumedAt: now },
+          });
+
+        if (consumedExpectedChallenge.count !== 1) {
+          return false;
+        }
+      }
+
+      await transaction.twoFactorChallenge.updateMany({
+        where: {
+          userId: data.userId,
+          method: data.method,
+          consumedAt: null,
+        },
+        data: { consumedAt: now },
+      });
+
+      await transaction.twoFactorChallenge.create({ data });
+      return true;
     });
   }
 
@@ -501,13 +574,6 @@ export class AuthRepository {
     return this.prisma.twoFactorChallenge.findUnique({
       where: { id: challengeId },
       select: twoFactorChallengeSelect,
-    });
-  }
-
-  async consumeTwoFactorChallenge(challengeId: string): Promise<void> {
-    await this.prisma.twoFactorChallenge.update({
-      where: { id: challengeId },
-      data: { consumedAt: new Date() },
     });
   }
 
@@ -613,5 +679,14 @@ export class AuthRepository {
     });
 
     return reset.attemptCount;
+  }
+
+  private async lockUserForAuthentication(
+    transaction: Prisma.TransactionClient,
+    userId: string,
+  ): Promise<void> {
+    await transaction.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "User" WHERE "id" = ${userId} FOR UPDATE
+    `;
   }
 }

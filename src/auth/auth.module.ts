@@ -14,12 +14,18 @@ import { LocalAuthGuard } from './guards/local-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
 import { GoogleStrategy } from './strategies/google.strategy';
 import { JwtStrategy } from './strategies/jwt.strategy';
+import { JwtSessionStrategy } from './strategies/jwt-session.strategy';
+import { JwtSessionAuthGuard } from './guards/jwt-session-auth.guard';
 import { LocalStrategy } from './strategies/local.strategy';
 import { TotpService } from './totp.service';
+import { PrismaModule } from '../prisma/prisma.module';
+import { AccessControlModule } from '../access-control/access-control.module';
 
 @Module({
   imports: [
     ConfigModule,
+    PrismaModule,
+    AccessControlModule,
     GeoLocationModule,
     MailModule,
     PassportModule.register({
@@ -46,6 +52,8 @@ import { TotpService } from './totp.service';
     RolesGuard,
     GoogleStrategy,
     JwtStrategy,
+    JwtSessionStrategy,
+    JwtSessionAuthGuard,
     LocalStrategy,
     TotpService,
   ],

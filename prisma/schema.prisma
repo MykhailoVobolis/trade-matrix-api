@@ -7,8 +7,8 @@ datasource db {
 }
 
 enum UserRole {
-  member
-  admin
+  USER  @map("member")
+  ADMIN @map("admin")
 }
 
 enum AuthProvider {
@@ -26,6 +26,39 @@ enum RegistryImportStatus {
   processing
   completed
   failed
+}
+
+enum RegistrationMode {
+  RESTRICTED
+  OPEN
+}
+
+enum AllowedEmailAccessTermUnit {
+  UNLIMITED
+  DAYS
+  MONTHS
+}
+
+model RegistrationPolicy {
+  id        String           @id @default("default")
+  mode      RegistrationMode @default(RESTRICTED)
+  updatedAt DateTime         @default(now()) @updatedAt @map("updated_at")
+
+  @@map("registration_policies")
+}
+
+model AllowedEmail {
+  id                  String                     @id @default(cuid())
+  email               String                     @unique
+  accessTermUnit      AllowedEmailAccessTermUnit @default(UNLIMITED) @map("access_term_unit")
+  accessTermValue     BigInt?                    @map("access_term_value")
+  accessTermExplicit  Boolean                    @default(false) @map("access_term_explicit")
+  accessTermAppliedAt DateTime?                  @map("access_term_applied_at")
+  userId              String?                    @unique @map("user_id")
+  user                User?                      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt           DateTime                   @default(now()) @map("created_at")
+
+  @@map("allowed_emails")
 }
 
 model User {
@@ -47,11 +80,14 @@ model User {
 
   firstName           String
   lastName            String
-  role                UserRole             @default(member)
+  role                UserRole             @default(USER)
+  accessExpiresAt     DateTime?            @map("access_expires_at")
+  blockedAt           DateTime?            @map("blocked_at")
   avatarUrl           String?
   avatarPublicId      String?
   passwordHash        String?
   passwordResets      PasswordReset[]
+  allowedEmail        AllowedEmail?
   registryImports     RegistryImport[]
   registryRecords     RegistryRecord[]
   sessions            Session[]

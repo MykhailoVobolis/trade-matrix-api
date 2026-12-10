@@ -3,17 +3,21 @@ import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { AuthenticatedUser } from '../types/authenticated-user.type';
+import { AccessControlService } from '../../access-control/access-control.service';
 
 type JwtPayload = {
   sub: string;
   email: string;
   sessionId: string;
-  role?: 'member' | 'admin';
+  role?: string;
 };
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(configService: ConfigService) {
+  constructor(
+    configService: ConfigService,
+    private readonly accessControlService: AccessControlService,
+  ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
@@ -21,12 +25,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
-  validate(payload: JwtPayload): AuthenticatedUser {
-    return {
-      userId: payload.sub,
-      email: payload.email,
-      sessionId: payload.sessionId,
-      role: payload.role ?? 'member',
-    };
+  validate(payload: JwtPayload): Promise<AuthenticatedUser> {
+    return this.accessControlService.validateAccessToken(
+      payload.sub,
+      payload.sessionId,
+    );
   }
 }

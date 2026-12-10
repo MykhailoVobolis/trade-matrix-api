@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import type { UserRole } from '../../auth/types/user-role.type';
 
 export class AdminUserSummaryDto {
   @ApiProperty({ example: 'clx123abc0000xyz987' })
@@ -13,6 +14,6 @@ export class AdminUserSummaryDto {
   @ApiProperty({ example: 'user@example.com' })
   email: string;
 
-  @ApiProperty({ example: 'member', enum: ['member', 'admin'] })
-  role: 'member' | 'admin';
+  @ApiProperty({ example: 'USER', enum: ['ADMIN', 'USER'] })
+  role: UserRole;
 }

@@ -33,6 +33,7 @@ import {
 } from '../constants';
 import { GeoLocationService } from '../geolocation/geo-location.service';
 import { MailService } from '../mail/mail.service';
+import { AccessControlService } from '../access-control/access-control.service';
 import {
   AuthRepository,
   AuthSessionListRecord,
@@ -68,6 +69,7 @@ import { AuthUserProfile } from './types/auth-user-profile.type';
 import { AuthenticatedUser } from './types/authenticated-user.type';
 import { TwoFactorRequiredResult } from './types/two-factor-required-result.type';
 import { ValidatedAuthUser } from './types/validated-auth-user.type';
+import { UserRole } from './types/user-role.type';
 
 type AuthRequestContext = {
   userAgent?: string;
@@ -78,7 +80,7 @@ type TokenPayload = {
   sub: string;
   email: string;
   sessionId: string;
-  role: 'member' | 'admin';
+  role: UserRole;
 };
 
 type PasswordResetTokenPayload = {
@@ -114,10 +116,12 @@ export class AuthService {
     private readonly mailService: MailService,
     private readonly totpService: TotpService,
     private readonly geoLocationService: GeoLocationService,
+    private readonly accessControlService: AccessControlService,
   ) {}
 
   async register(dto: SignUpDto): Promise<MessageResponseDto> {
     const normalizedEmail = this.normalizeEmail(dto.email);
+    await this.accessControlService.assertRegistrationAllowed(normalizedEmail);
     const existingUser =
       await this.authRepository.findExistingUserByEmail(normalizedEmail);
 
@@ -134,18 +138,36 @@ export class AuthService {
         firstName: dto.firstName.trim(),
         lastName: dto.lastName.trim(),
         passwordHash: await this.hashSecret(dto.password),
-        role: this.getBootstrapAdminRole(normalizedEmail),
         ...verificationCodeData,
       };
 
-      if (existingUser) {
-        await this.authRepository.updatePendingAuthUser(
-          existingUser.id,
-          userData,
-        );
-      } else {
-        await this.authRepository.createAuthUser(userData);
-      }
+      await this.authRepository.withRegistrationEmailTransaction(
+        normalizedEmail,
+        async (transaction) => {
+          await this.accessControlService.assertRegistrationAllowed(
+            normalizedEmail,
+            transaction,
+          );
+
+          const currentUser = await this.authRepository.findAuthUserByEmail(
+            normalizedEmail,
+            transaction,
+          );
+          if (currentUser?.emailVerified) {
+            throw new ConflictException('User with this email already exists');
+          }
+
+          if (currentUser) {
+            await this.authRepository.updatePendingAuthUser(
+              currentUser.id,
+              userData,
+              transaction,
+            );
+          } else {
+            await this.authRepository.createAuthUser(userData, transaction);
+          }
+        },
+      );
 
       await this.mailService.sendVerificationCode(
         normalizedEmail,
@@ -170,6 +192,7 @@ export class AuthService {
     dto: ResendVerificationCodeDto,
   ): Promise<MessageResponseDto> {
     const normalizedEmail = this.normalizeEmail(dto.email);
+    await this.accessControlService.assertRegistrationAllowed(normalizedEmail);
     const user = await this.authRepository.findAuthUserByEmail(normalizedEmail);
 
     if (!user) {
@@ -184,9 +207,31 @@ export class AuthService {
     const verificationCodeData =
       await this.buildEmailVerificationCodeData(verificationCode);
 
-    await this.authRepository.updateEmailVerificationCode(
-      user.id,
-      verificationCodeData,
+    await this.authRepository.withRegistrationEmailTransaction(
+      normalizedEmail,
+      async (transaction) => {
+        await this.accessControlService.assertRegistrationAllowed(
+          normalizedEmail,
+          transaction,
+        );
+
+        const currentUser = await this.authRepository.findAuthUserByEmail(
+          normalizedEmail,
+          transaction,
+        );
+        if (!currentUser) {
+          throw new UnauthorizedException('Email is not registered');
+        }
+        if (currentUser.emailVerified) {
+          throw new ConflictException('Email is already verified');
+        }
+
+        await this.authRepository.updateEmailVerificationCode(
+          currentUser.id,
+          verificationCodeData,
+          transaction,
+        );
+      },
     );
     await this.mailService.sendVerificationCode(
       normalizedEmail,
@@ -203,6 +248,7 @@ export class AuthService {
     context: AuthRequestContext,
   ): Promise<AuthTokensResult> {
     const normalizedEmail = this.normalizeEmail(dto.email);
+    await this.accessControlService.assertRegistrationAllowed(normalizedEmail);
     const user = await this.authRepository.findAuthUserByEmail(normalizedEmail);
 
     if (!user?.passwordHash || !user.emailVerificationCodeHash) {
@@ -246,9 +292,54 @@ export class AuthService {
       throw new UnauthorizedException('Invalid verification code');
     }
 
-    const verifiedUser = await this.syncInitialAdminRole(
-      await this.authRepository.markEmailAsVerified(user.id),
-    );
+    const verifiedUser =
+      await this.authRepository.withRegistrationEmailTransaction(
+        normalizedEmail,
+        async (transaction) => {
+          await this.accessControlService.assertRegistrationAllowed(
+            normalizedEmail,
+            transaction,
+          );
+
+          const currentUser = await this.authRepository.findAuthUserByEmail(
+            normalizedEmail,
+            transaction,
+          );
+          if (
+            !currentUser?.passwordHash ||
+            !currentUser.emailVerificationCodeHash
+          ) {
+            throw new UnauthorizedException('Invalid verification code');
+          }
+          if (currentUser.emailVerified) {
+            throw new ConflictException('Email is already verified');
+          }
+          this.assertEmailVerificationRateLimit(currentUser);
+          if (
+            currentUser.emailVerificationCodeHash !==
+            user.emailVerificationCodeHash
+          ) {
+            throw new UnauthorizedException('Invalid verification code');
+          }
+          if (
+            !currentUser.emailVerificationCodeExpiresAt ||
+            currentUser.emailVerificationCodeExpiresAt.getTime() <= Date.now()
+          ) {
+            throw new UnauthorizedException('Verification code has expired');
+          }
+
+          const verified = await this.authRepository.markEmailAsVerified(
+            currentUser.id,
+            transaction,
+          );
+          await this.accessControlService.applyPendingAccessTerm(
+            normalizedEmail,
+            verified.id,
+            transaction,
+          );
+          return verified;
+        },
+      );
 
     return this.issueAuthResponse(
       {
@@ -492,15 +583,15 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    const syncedUser = await this.syncInitialAdminRole(user);
+    const role = await this.accessControlService.assertUserAccess(user.id);
 
     return {
-      userId: syncedUser.id,
-      email: syncedUser.email,
-      role: syncedUser.role,
-      isTwoFactorEnabled: syncedUser.isTwoFactorEnabled,
-      twoFactorMethod: syncedUser.twoFactorMethod,
-      isTotpEnabled: syncedUser.isTotpEnabled,
+      userId: user.id,
+      email: user.email,
+      role,
+      isTwoFactorEnabled: user.isTwoFactorEnabled,
+      twoFactorMethod: user.twoFactorMethod,
+      isTotpEnabled: user.isTotpEnabled,
     };
   }
 
@@ -545,7 +636,9 @@ export class AuthService {
       payload.challengeId,
     );
 
-    this.assertTwoFactorChallengeCanBeVerified(challenge, payload);
+    this.assertTwoFactorChallengeMatches(challenge, payload);
+    await this.accessControlService.assertUserAccess(challenge.userId);
+    this.assertTwoFactorChallengeCanBeVerified(challenge);
     this.assertTwoFactorChallengeRateLimit(challenge);
 
     const isCodeValid =
@@ -573,8 +666,6 @@ export class AuthService {
       throw new UnauthorizedException('Invalid two-factor authentication code');
     }
 
-    await this.authRepository.consumeTwoFactorChallenge(challenge.id);
-
     return this.issueAuthResponse(
       {
         sub: challenge.userId,
@@ -583,6 +674,7 @@ export class AuthService {
       },
       context,
       'User authenticated successfully.',
+      challenge.id,
     );
   }
 
@@ -594,7 +686,9 @@ export class AuthService {
       payload.challengeId,
     );
 
-    this.assertTwoFactorChallengeCanBeResent(challenge, payload);
+    this.assertTwoFactorChallengeMatches(challenge, payload);
+    await this.accessControlService.assertUserAccess(challenge.userId);
+    this.assertTwoFactorChallengeCanBeResent(challenge);
 
     if (payload.method === 'totp') {
       throw new UnprocessableEntityException(
@@ -602,11 +696,14 @@ export class AuthService {
       );
     }
 
-    return this.startTwoFactorChallenge({
-      userId: challenge.userId,
-      email: challenge.user.email,
-      method: payload.method,
-    });
+    return this.startTwoFactorChallenge(
+      {
+        userId: challenge.userId,
+        email: challenge.user.email,
+        method: payload.method,
+      },
+      challenge.id,
+    );
   }
 
   async loginWithGoogle(
@@ -614,67 +711,129 @@ export class AuthService {
     context: AuthRequestContext,
   ): Promise<AuthTokensResult | TwoFactorRequiredResult> {
     const normalizedEmail = this.normalizeEmail(googleUser.email);
+    if (!googleUser.emailVerified) {
+      throw new UnauthorizedException('Google account email is not verified');
+    }
     const existingGoogleUser = await this.authRepository.findAuthUserByGoogleId(
       googleUser.googleId,
     );
 
     if (existingGoogleUser) {
-      return this.completePrimaryAuthentication(
-        await this.syncInitialAdminRole(existingGoogleUser),
-        context,
-      );
-    }
-
-    const existingEmailUser =
-      await this.authRepository.findAuthUserByEmail(normalizedEmail);
-
-    if (existingEmailUser) {
-      if (!googleUser.emailVerified) {
-        throw new UnauthorizedException('Google account email is not verified');
-      }
-
-      if (
-        existingEmailUser.googleId &&
-        existingEmailUser.googleId !== googleUser.googleId
-      ) {
+      if (this.normalizeEmail(existingGoogleUser.email) !== normalizedEmail) {
         throw new ConflictException(
-          'This email is already linked to another Google account',
+          'Google account email no longer matches the linked account',
         );
       }
+      await this.accessControlService.assertUserAccess(existingGoogleUser.id);
+      return this.completePrimaryAuthentication(existingGoogleUser, context);
+    }
 
-      const linkedUser = await this.authRepository.linkGoogleAuthUser(
-        existingEmailUser.id,
-        {
-          googleId: googleUser.googleId,
-          emailVerified: true,
+    const authentication =
+      await this.authRepository.withRegistrationEmailTransaction(
+        normalizedEmail,
+        async (transaction) => {
+          const linkedGoogleUser =
+            await this.authRepository.findAuthUserByGoogleId(
+              googleUser.googleId,
+              transaction,
+            );
+          if (linkedGoogleUser) {
+            if (
+              this.normalizeEmail(linkedGoogleUser.email) !== normalizedEmail
+            ) {
+              throw new ConflictException(
+                'Google account email no longer matches the linked account',
+              );
+            }
+            await this.accessControlService.assertUserAccess(
+              linkedGoogleUser.id,
+              transaction,
+            );
+            return { user: linkedGoogleUser, created: false };
+          }
+
+          const existingEmailUser =
+            await this.authRepository.findAuthUserByEmail(
+              normalizedEmail,
+              transaction,
+            );
+
+          if (existingEmailUser) {
+            if (existingEmailUser.emailVerified) {
+              await this.accessControlService.assertUserAccess(
+                existingEmailUser.id,
+                transaction,
+              );
+            } else {
+              await this.accessControlService.assertRegistrationAllowed(
+                normalizedEmail,
+                transaction,
+              );
+            }
+
+            if (
+              existingEmailUser.googleId &&
+              existingEmailUser.googleId !== googleUser.googleId
+            ) {
+              throw new ConflictException(
+                'This email is already linked to another Google account',
+              );
+            }
+
+            const linkedUser = await this.authRepository.linkGoogleAuthUser(
+              existingEmailUser.id,
+              {
+                googleId: googleUser.googleId,
+                emailVerified: true,
+              },
+              transaction,
+            );
+
+            if (!existingEmailUser.emailVerified) {
+              await this.accessControlService.applyPendingAccessTerm(
+                normalizedEmail,
+                linkedUser.id,
+                transaction,
+              );
+            }
+
+            return { user: linkedUser, created: false };
+          }
+
+          await this.accessControlService.assertRegistrationAllowed(
+            normalizedEmail,
+            transaction,
+          );
+
+          const createdUser = await this.authRepository.createGoogleAuthUser(
+            {
+              email: normalizedEmail,
+              googleId: googleUser.googleId,
+              authProvider: 'google',
+              emailVerified: true,
+              firstName: googleUser.firstName.trim(),
+              lastName: googleUser.lastName.trim(),
+              avatarUrl: googleUser.avatarUrl,
+            },
+            transaction,
+          );
+          await this.accessControlService.applyPendingAccessTerm(
+            normalizedEmail,
+            createdUser.id,
+            transaction,
+          );
+          return { user: createdUser, created: true };
         },
       );
 
-      return this.completePrimaryAuthentication(
-        await this.syncInitialAdminRole(linkedUser),
-        context,
-      );
+    if (!authentication.created) {
+      return this.completePrimaryAuthentication(authentication.user, context);
     }
-
-    if (!googleUser.emailVerified) {
-      throw new UnauthorizedException('Google account email is not verified');
-    }
-
-    const createdUser = await this.authRepository.createGoogleAuthUser({
-      email: normalizedEmail,
-      googleId: googleUser.googleId,
-      authProvider: 'google',
-      emailVerified: true,
-      role: this.getBootstrapAdminRole(normalizedEmail),
-      firstName: googleUser.firstName.trim(),
-      lastName: googleUser.lastName.trim(),
-      avatarUrl: googleUser.avatarUrl,
-    });
 
     return this.issueAuthResponse(
       {
-        sub: createdUser.id,
-        email: createdUser.email,
+        sub: authentication.user.id,
+        email: authentication.user.email,
         sessionId: randomUUID(),
       },
       context,
@@ -684,24 +843,37 @@ export class AuthService {
 
   async refresh(refreshToken: string): Promise<AuthTokensResult> {
     const payload = await this.verifyRefreshToken(refreshToken);
+    const user = await this.getUserProfile(payload.sub);
+    if (!user) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+    if (
+      this.normalizeEmail(user.email) !== this.normalizeEmail(payload.email)
+    ) {
+      throw new UnauthorizedException(
+        'Refresh token no longer matches the user account',
+      );
+    }
+
     const session = await this.authRepository.findAuthSessionById(
       payload.sessionId,
     );
 
-    this.assertSessionCanBeRefreshed(session, payload.sub);
+    const refreshableSession = await this.assertSessionCanBeRefreshed(
+      session,
+      payload.sub,
+    );
 
     const isRefreshTokenValid = await this.verifySecret(
       refreshToken,
-      session.refreshTokenHash,
+      refreshableSession.refreshTokenHash,
     );
 
     if (!isRefreshTokenValid) {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    const user = await this.getRequiredUserProfile(payload.sub);
-
-    return this.rotateSessionTokens(session, payload, user);
+    return this.rotateSessionTokens(refreshableSession, payload, user);
   }
 
   async getSessions(user: AuthenticatedUser): Promise<AuthSessionDto[]> {
@@ -751,11 +923,19 @@ export class AuthService {
     payload: Omit<TokenPayload, 'role'>,
     context: AuthRequestContext,
     message: string,
+    twoFactorChallengeId?: string,
   ): Promise<AuthTokensResult> {
     const user = await this.getRequiredUserProfile(payload.sub);
+    if (
+      this.normalizeEmail(user.email) !== this.normalizeEmail(payload.email)
+    ) {
+      throw new UnauthorizedException(
+        'Authentication email no longer matches the user account',
+      );
+    }
     const tokenPayload: TokenPayload = {
       sub: payload.sub,
-      email: payload.email,
+      email: user.email,
       sessionId: payload.sessionId,
       role: user.role,
     };
@@ -773,7 +953,20 @@ export class AuthService {
       expiresAt: new Date(Date.now() + REFRESH_TOKEN_LIFETIME),
     };
 
-    await this.authRepository.createAuthSession(sessionData);
+    const sessionCreated = await this.authRepository.createAuthSession(
+      sessionData,
+      async (transaction, now) => {
+        await this.accessControlService.assertUserAccess(
+          payload.sub,
+          transaction,
+          now,
+        );
+      },
+      twoFactorChallengeId,
+    );
+    if (!sessionCreated) {
+      throw new UnauthorizedException('Invalid two-factor token');
+    }
 
     return {
       accessToken: tokens.accessToken,
@@ -797,11 +990,24 @@ export class AuthService {
     });
     const expiresAt = new Date(Date.now() + REFRESH_TOKEN_LIFETIME);
 
-    await this.authRepository.rotateAuthSession(
+    const sessionRotated = await this.authRepository.rotateAuthSession(
       session.id,
+      payload.sub,
+      session.refreshTokenHash,
       await this.hashSecret(tokens.refreshToken),
       expiresAt,
+      async (transaction, now) => {
+        await this.accessControlService.assertUserAccess(
+          payload.sub,
+          transaction,
+          now,
+        );
+      },
     );
+    if (!sessionRotated) {
+      await this.accessControlService.assertUserAccess(payload.sub);
+      throw new UnauthorizedException('Session has been revoked');
+    }
 
     return {
       accessToken: tokens.accessToken,
@@ -870,7 +1076,7 @@ export class AuthService {
         sub: payload.sub,
         email: payload.email,
         sessionId: payload.sessionId,
-        role: payload.role === 'admin' ? 'admin' : 'member',
+        role: payload.role === 'ADMIN' ? 'ADMIN' : 'USER',
       };
     } catch {
       throw new UnauthorizedException('Invalid refresh token');
@@ -943,6 +1149,7 @@ export class AuthService {
     user: AuthUserRecord,
     context: AuthRequestContext,
   ): Promise<AuthTokensResult | TwoFactorRequiredResult> {
+    await this.accessControlService.assertUserAccess(user.id);
     if (user.isTwoFactorEnabled) {
       return this.startTwoFactorChallenge({
         userId: user.id,
@@ -962,11 +1169,14 @@ export class AuthService {
     );
   }
 
-  private async startTwoFactorChallenge(input: {
-    userId: string;
-    email: string;
-    method: 'email' | 'totp';
-  }): Promise<TwoFactorRequiredResult> {
+  private async startTwoFactorChallenge(
+    input: {
+      userId: string;
+      email: string;
+      method: 'email' | 'totp';
+    },
+    expectedChallengeId?: string,
+  ): Promise<TwoFactorRequiredResult> {
     if (input.method === 'totp') {
       const setup = await this.authRepository.findTotpSetupByUserId(
         input.userId,
@@ -982,17 +1192,27 @@ export class AuthService {
     const code = this.generateTwoFactorCode();
     const challengeId = randomUUID();
 
-    await this.authRepository.consumeActiveTwoFactorChallengesByUserId(
-      input.userId,
-      input.method,
-    );
-    await this.authRepository.createTwoFactorChallenge({
-      id: challengeId,
-      userId: input.userId,
-      method: input.method,
-      codeHash: await this.hashSecret(code),
-      expiresAt: new Date(Date.now() + TWO_FACTOR_CODE_TTL_MS),
-    });
+    const challengeCreated =
+      await this.authRepository.replaceTwoFactorChallenge(
+        {
+          id: challengeId,
+          userId: input.userId,
+          method: input.method,
+          codeHash: await this.hashSecret(code),
+          expiresAt: new Date(Date.now() + TWO_FACTOR_CODE_TTL_MS),
+        },
+        async (transaction, now) => {
+          await this.accessControlService.assertUserAccess(
+            input.userId,
+            transaction,
+            now,
+          );
+        },
+        expectedChallengeId,
+      );
+    if (!challengeCreated) {
+      throw new UnauthorizedException('Invalid two-factor token');
+    }
 
     if (input.method === 'email') {
       await this.mailService.sendTwoFactorCode(input.email, code);
@@ -1057,7 +1277,7 @@ export class AuthService {
     }
   }
 
-  private assertTwoFactorChallengeCanBeVerified(
+  private assertTwoFactorChallengeMatches(
     challenge: TwoFactorChallengeRecord | null,
     payload: TwoFactorTokenPayload,
   ): asserts challenge is TwoFactorChallengeRecord {
@@ -1069,7 +1289,11 @@ export class AuthService {
     ) {
       throw new UnauthorizedException('Invalid two-factor token');
     }
+  }
 
+  private assertTwoFactorChallengeCanBeVerified(
+    challenge: TwoFactorChallengeRecord,
+  ): void {
     if (challenge.consumedAt) {
       throw new UnauthorizedException('Invalid two-factor token');
     }
@@ -1097,16 +1321,16 @@ export class AuthService {
   }
 
   private assertTwoFactorChallengeCanBeResent(
-    challenge: TwoFactorChallengeRecord | null,
-    payload: TwoFactorTokenPayload,
-  ): asserts challenge is TwoFactorChallengeRecord {
-    if (
-      !challenge ||
-      challenge.userId !== payload.sub ||
-      challenge.user.email !== payload.email ||
-      challenge.method !== payload.method
-    ) {
+    challenge: TwoFactorChallengeRecord,
+  ): void {
+    if (challenge.consumedAt) {
       throw new UnauthorizedException('Invalid two-factor token');
+    }
+
+    if (challenge.expiresAt.getTime() <= Date.now()) {
+      throw new UnauthorizedException(
+        'Two-factor authentication code has expired',
+      );
     }
   }
 
@@ -1125,52 +1349,31 @@ export class AuthService {
     }
   }
 
-  private assertSessionCanBeRefreshed(
+  private async assertSessionCanBeRefreshed(
     session: AuthSessionRecord | null,
     userId: string,
-  ): asserts session is AuthSessionRecord {
-    if (!session || session.userId !== userId) {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-
-    if (session.revokedAt) {
-      throw new UnauthorizedException('Session has been revoked');
-    }
-
-    if (session.expiresAt.getTime() <= Date.now()) {
+  ): Promise<AuthSessionRecord> {
+    if (
+      !session ||
+      session.userId !== userId ||
+      session.revokedAt ||
+      session.expiresAt.getTime() <= Date.now()
+    ) {
+      await this.accessControlService.assertUserAccess(userId);
+      if (!session || session.userId !== userId) {
+        throw new UnauthorizedException('Invalid refresh token');
+      }
+      if (session.revokedAt) {
+        throw new UnauthorizedException('Session has been revoked');
+      }
       throw new UnauthorizedException('Refresh token has expired');
     }
+
+    return session;
   }
 
   private normalizeEmail(email: string): string {
     return email.trim().toLowerCase();
-  }
-
-  private getBootstrapAdminRole(normalizedEmail: string): 'admin' | undefined {
-    const initialAdminEmail = this.configService
-      .get<string>('INITIAL_ADMIN_EMAIL')
-      ?.trim()
-      .toLowerCase();
-
-    if (!initialAdminEmail) {
-      return undefined;
-    }
-
-    return normalizedEmail === initialAdminEmail ? 'admin' : undefined;
-  }
-
-  private async syncInitialAdminRole(
-    user: AuthUserRecord,
-  ): Promise<AuthUserRecord> {
-    if (this.getBootstrapAdminRole(user.email) !== 'admin') {
-      return user;
-    }
-
-    if (user.role === 'admin') {
-      return user;
-    }
-
-    return this.authRepository.promoteUserToAdmin(user.id);
   }
 
   private generateEmailVerificationCode(): string {
@@ -1212,13 +1415,32 @@ export class AuthService {
   private async getRequiredUserProfile(
     userId: string,
   ): Promise<AuthUserProfile> {
-    const user = await this.authRepository.findAuthUserProfileById(userId);
+    const user = await this.getUserProfile(userId);
 
     if (!user) {
       throw new InternalServerErrorException('Authenticated user not found');
     }
 
     return user;
+  }
+
+  private async getUserProfile(
+    userId: string,
+  ): Promise<AuthUserProfile | null> {
+    const user = await this.authRepository.findAuthUserProfileById(userId);
+    if (!user) {
+      return null;
+    }
+
+    const role = await this.accessControlService.assertUserAccess(user.id);
+    return {
+      id: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      avatarUrl: user.avatarUrl,
+      role,
+    };
   }
 
   private toAuthSessionDto(

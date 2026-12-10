@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -17,6 +18,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import {
   ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
@@ -29,6 +32,7 @@ import type { Request, Response } from 'express';
 import { REFRESH_TOKEN_LIFETIME } from '../constants';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { AuthResponseDto } from './dto/auth-response.dto';
+import { AccountAccessDeniedResponseDto } from './dto/account-access-denied-response.dto';
 import { AuthSessionDto } from './dto/auth-session.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
@@ -50,6 +54,9 @@ import { VerifyTwoFactorDto } from './dto/verify-two-factor.dto';
 import { AuthService } from './auth.service';
 import { GoogleAuthGuard } from './guards/google-auth.guard';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { JwtSessionAuthGuard } from './guards/jwt-session-auth.guard';
+import { RegistrationRestrictedResponseDto } from '../access-control/dto/registration-restricted-response.dto';
+import { RegistrationAndAccessDeniedResponseDto } from './dto/registration-and-access-denied-response.dto';
 import { LocalAuthGuard } from './guards/local-auth.guard';
 import type { GoogleAuthUser } from './strategies/google.strategy';
 import type { AuthTokensResult } from './types/auth-tokens-result.type';
@@ -69,7 +76,11 @@ export class AuthController {
 
   @Post('register')
   @ApiOperation({ summary: 'Register a new user account' })
-  @ApiOkResponse({ type: MessageResponseDto })
+  @ApiCreatedResponse({ type: MessageResponseDto })
+  @ApiForbiddenResponse({
+    description: 'Registration is restricted',
+    type: RegistrationRestrictedResponseDto,
+  })
   register(@Body() dto: SignUpDto): Promise<MessageResponseDto> {
     return this.authService.register(dto);
   }
@@ -78,6 +89,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Resend email verification code' })
   @ApiOkResponse({ type: MessageResponseDto })
+  @ApiForbiddenResponse({
+    description: 'Registration is restricted',
+    type: RegistrationRestrictedResponseDto,
+  })
   resendVerificationCode(
     @Body() dto: ResendVerificationCodeDto,
   ): Promise<MessageResponseDto> {
@@ -90,6 +105,11 @@ export class AuthController {
   @ApiOkResponse({ type: AuthResponseDto })
   @ApiUnauthorizedResponse({
     description: 'Invalid or expired verification code',
+  })
+  @ApiForbiddenResponse({
+    description:
+      'Registration is restricted, or the account is blocked or expired',
+    type: RegistrationAndAccessDeniedResponseDto,
   })
   @ApiTooManyRequestsResponse({
     description: 'Too many verification attempts.',
@@ -212,6 +232,10 @@ export class AuthController {
   @ApiOkResponse({
     description: 'Returns auth tokens or a pending 2FA challenge.',
   })
+  @ApiForbiddenResponse({
+    description: 'The account is blocked, expired, or restricted',
+    type: AccountAccessDeniedResponseDto,
+  })
   async login(
     @Body() _dto: SignInDto,
     @CurrentUser() user: ValidatedAuthUser,
@@ -240,6 +264,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify two-factor authentication code' })
   @ApiOkResponse({ type: AuthResponseDto })
+  @ApiForbiddenResponse({
+    description: 'The account is blocked, expired, or restricted',
+    type: AccountAccessDeniedResponseDto,
+  })
   async verifyTwoFactor(
     @Body() dto: VerifyTwoFactorDto,
     @Req() req: Request,
@@ -270,6 +298,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Resend two-factor authentication code' })
   @ApiOkResponse({ type: TwoFactorRequiredResponseDto })
+  @ApiForbiddenResponse({
+    description: 'The account is blocked, expired, or restricted',
+    type: AccountAccessDeniedResponseDto,
+  })
   async resendTwoFactorCode(
     @Body() dto: ResendTwoFactorDto,
     @Req() req: Request,
@@ -323,6 +355,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Refresh auth tokens' })
   @ApiOkResponse({ type: AuthResponseDto })
+  @ApiForbiddenResponse({
+    description: 'The account is blocked, expired, or restricted',
+    type: AccountAccessDeniedResponseDto,
+  })
   async refresh(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -337,7 +373,7 @@ export class AuthController {
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtSessionAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Log out the current user' })
   @ApiOkResponse({ type: MessageResponseDto })
@@ -380,10 +416,32 @@ export class AuthController {
     const resolvedClientIp = this.resolveClientIp(req);
     this.logAuthClientIp('google_callback', req, resolvedClientIp);
 
-    const authResult = await this.authService.loginWithGoogle(req.user, {
-      userAgent: req.get('user-agent') ?? undefined,
-      ipAddress: resolvedClientIp,
-    });
+    let authResult: AuthTokensResult | TwoFactorRequiredResult;
+    try {
+      authResult = await this.authService.loginWithGoogle(req.user, {
+        userAgent: req.get('user-agent') ?? undefined,
+        ipAddress: resolvedClientIp,
+      });
+    } catch (error) {
+      if (!(error instanceof ForbiddenException)) {
+        throw error;
+      }
+
+      const response = error.getResponse();
+      const details =
+        typeof response === 'object' && response !== null
+          ? (response as { code?: unknown; message?: unknown })
+          : {};
+      res.redirect(
+        this.buildGoogleErrorRedirectUrl(
+          typeof details.code === 'string' ? details.code : 'ACCESS_RESTRICTED',
+          typeof details.message === 'string'
+            ? details.message
+            : 'Access to the platform is restricted.',
+        ),
+      );
+      return;
+    }
 
     if (this.isTwoFactorRequired(authResult)) {
       this.setTwoFactorTokenCookie(res, authResult.twoFactorToken);
@@ -569,9 +627,38 @@ export class AuthController {
 
   private getGoogleSuccessRedirectUrl(): string {
     return (
-      this.configService.get<string>('GOOGLE_AUTH_SUCCESS_REDIRECT_URL') ??
-      'http://localhost:3000/auth/success'
+      this.configService.get<string>('GOOGLE_AUTH_SUCCESS_REDIRECT_URL') ||
+      'http://localhost:3000/app'
     );
+  }
+
+  private getGoogleErrorRedirectUrl(): string {
+    const configuredErrorRedirectUrl = this.configService.get<string>(
+      'GOOGLE_AUTH_ERROR_REDIRECT_URL',
+    );
+    if (configuredErrorRedirectUrl) {
+      return configuredErrorRedirectUrl;
+    }
+
+    try {
+      return new URL(
+        '/app/sign-in',
+        this.getGoogleSuccessRedirectUrl(),
+      ).toString();
+    } catch {
+      return 'http://localhost:3000/app/sign-in';
+    }
+  }
+
+  private buildGoogleErrorRedirectUrl(code: string, message: string): string {
+    const target = this.getGoogleErrorRedirectUrl();
+    const [path, ...fragmentParts] = target.split('#');
+    const separator = path.includes('?') ? '&' : '?';
+    const query = new URLSearchParams({ error: code, message }).toString();
+    const fragment =
+      fragmentParts.length > 0 ? `#${fragmentParts.join('#')}` : '';
+
+    return `${path}${separator}${query}${fragment}`;
   }
 
   private buildGoogleTwoFactorRedirectUrl(method: 'email' | 'totp'): string {

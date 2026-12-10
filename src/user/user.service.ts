@@ -1,29 +1,50 @@
 import {
   BadRequestException,
-  ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { AccessControlService } from '../access-control/access-control.service';
 import { MessageResponseDto } from '../auth/dto/message-response.dto';
 import { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { CloudinaryService } from '../cloudinary/cloudinary.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  calculateAccessExpiresAt,
+  getUserAccessStatus,
+} from './access-term.util';
+import { AdminUserAccessResponseDto } from './dto/admin-user-access-response.dto';
+import { ListAdminUsersQueryDto } from './dto/list-admin-users-query.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
-import { UpdateUserRoleDto } from './dto/update-user-role.dto';
+import { UpdateAccessTermDto } from './dto/update-access-term.dto';
+import { UserRepository } from './user.repository';
+import { escapePostgresLikePattern } from './search.util';
 import { UploadedAvatarFile } from './types/uploaded-avatar-file.type';
+import type { UserAccessStatus } from './types/user-access-status.type';
 
 @Injectable()
 export class UserService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cloudinaryService: CloudinaryService,
+    private readonly accessControlService: AccessControlService,
+    private readonly userRepository: UserRepository,
   ) {}
 
-  listAdminUsers(currentUserId: string) {
-    return this.prisma.user.findMany({
+  async listAdminUsers(currentUserId: string) {
+    const users = await this.prisma.user.findMany({
       where: {
         id: {
           not: currentUserId,
+        },
+        NOT: {
+          email: {
+            equals: escapePostgresLikePattern(
+              this.accessControlService.getAdminEmail(),
+            ),
+            mode: 'insensitive',
+          },
+          emailVerified: true,
         },
       },
       select: {
@@ -31,12 +52,101 @@ export class UserService {
         firstName: true,
         lastName: true,
         email: true,
-        role: true,
+        emailVerified: true,
       },
       orderBy: {
         createdAt: 'desc',
       },
     });
+    return users.map(({ emailVerified, ...user }) => ({
+      ...user,
+      role: this.accessControlService.resolveRole(user.email, emailVerified),
+    }));
+  }
+
+  async listAdminUsersPage(query: ListAdminUsersQueryDto) {
+    const now = new Date();
+    const { items, total } = await this.userRepository.listAdminUsers(
+      this.accessControlService.getAdminEmail(),
+      (query.page - 1) * query.limit,
+      query.limit,
+      now,
+      query.search,
+    );
+
+    return {
+      items: items.map((user) => ({
+        id: user.id,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        email: user.email,
+        role: this.accessControlService.resolveRole(
+          user.email,
+          user.emailVerified,
+        ),
+        emailVerified: user.emailVerified,
+        accessExpiresAt: user.accessExpiresAt,
+        blockedAt: user.blockedAt,
+        accessStatus: this.getAccessStatus(
+          user.accessExpiresAt,
+          user.blockedAt,
+          now,
+        ),
+        sessions: user.sessions.map((session) => ({
+          id: session.id,
+          device: session.deviceName ?? 'Unknown device',
+          location: session.location,
+          createdAt: session.createdAt,
+          updatedAt: session.lastUsedAt ?? session.createdAt,
+          isActive: true,
+        })),
+      })),
+      total,
+      page: query.page,
+      limit: query.limit,
+    };
+  }
+
+  async updateUserAccessTerm(
+    userId: string,
+    dto: UpdateAccessTermDto,
+  ): Promise<AdminUserAccessResponseDto> {
+    const target = await this.getAdminUserTarget(userId);
+    this.assertUserCanBeManaged(target);
+
+    const accessExpiresAt = calculateAccessExpiresAt(
+      dto.unit,
+      dto.value,
+      new Date(),
+    );
+    const updatedUser = await this.userRepository.updateAccessExpiresAt(
+      userId,
+      accessExpiresAt,
+    );
+
+    return this.toAdminUserAccessResponse(updatedUser, new Date());
+  }
+
+  async blockUser(userId: string): Promise<AdminUserAccessResponseDto> {
+    const target = await this.getAdminUserTarget(userId);
+    this.assertUserCanBeManaged(target);
+
+    const blockedAt = new Date();
+    const updatedUser = await this.userRepository.setBlockedAt(
+      userId,
+      blockedAt,
+    );
+
+    return this.toAdminUserAccessResponse(updatedUser, blockedAt);
+  }
+
+  async unblockUser(userId: string): Promise<AdminUserAccessResponseDto> {
+    const target = await this.getAdminUserTarget(userId);
+    this.assertUserCanBeManaged(target);
+
+    const updatedUser = await this.userRepository.setBlockedAt(userId, null);
+
+    return this.toAdminUserAccessResponse(updatedUser, new Date());
   }
 
   async findUserById(id: string) {
@@ -49,42 +159,6 @@ export class UserService {
     }
 
     return user;
-  }
-
-  async updateUserRole(
-    currentUser: AuthenticatedUser,
-    id: string,
-    dto: UpdateUserRoleDto,
-  ) {
-    if (currentUser.userId === id) {
-      throw new ConflictException('You cannot change your own role');
-    }
-
-    const targetUser = await this.findUserById(id);
-
-    if (targetUser.role === dto.role) {
-      return {
-        id: targetUser.id,
-        firstName: targetUser.firstName,
-        lastName: targetUser.lastName,
-        email: targetUser.email,
-        role: targetUser.role,
-      };
-    }
-
-    return this.prisma.user.update({
-      where: { id },
-      data: {
-        role: dto.role,
-      },
-      select: {
-        id: true,
-        firstName: true,
-        lastName: true,
-        email: true,
-        role: true,
-      },
-    });
   }
 
   async updateProfile(
@@ -126,7 +200,7 @@ export class UserService {
       data.avatarPublicId = uploadedAvatar.publicId;
     }
 
-    return this.prisma.user.update({
+    const updatedUser = await this.prisma.user.update({
       where: { id: user.userId },
       data,
       select: {
@@ -134,10 +208,15 @@ export class UserService {
         email: true,
         firstName: true,
         lastName: true,
-        role: true,
+        emailVerified: true,
         avatarUrl: true,
       },
     });
+    const { emailVerified, ...profile } = updatedUser;
+    return {
+      ...profile,
+      role: this.accessControlService.resolveRole(profile.email, emailVerified),
+    };
   }
 
   async deleteCurrentAccount(
@@ -149,12 +228,66 @@ export class UserService {
       await this.cloudinaryService.deleteImage(currentUser.avatarPublicId);
     }
 
-    await this.prisma.user.delete({
-      where: { id: user.userId },
-    });
+    await this.userRepository.deleteUserByIdWithEmailLock(
+      user.userId,
+      this.accessControlService.normalizeEmail(currentUser.email),
+    );
 
     return {
       message: 'Account deleted successfully.',
+    };
+  }
+
+  private async getAdminUserTarget(userId: string) {
+    const target = await this.userRepository.findAdminUserById(userId);
+
+    if (!target) {
+      throw new NotFoundException('User not found');
+    }
+
+    return target;
+  }
+
+  private assertUserCanBeManaged(target: {
+    email: string;
+    emailVerified: boolean;
+  }): void {
+    if (
+      target.emailVerified &&
+      this.accessControlService.resolveRole(target.email, true) === 'ADMIN'
+    ) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        error: 'Forbidden',
+        code: 'ADMIN_ACCOUNT_PROTECTED',
+        message: 'The administrator account cannot be restricted.',
+      });
+    }
+  }
+
+  private getAccessStatus(
+    accessExpiresAt: Date | null,
+    blockedAt: Date | null,
+    now: Date,
+  ): UserAccessStatus {
+    return getUserAccessStatus(accessExpiresAt, blockedAt, now);
+  }
+
+  private toAdminUserAccessResponse(
+    user: {
+      id: string;
+      accessExpiresAt: Date | null;
+      blockedAt: Date | null;
+    },
+    now: Date,
+  ): AdminUserAccessResponseDto {
+    return {
+      ...user,
+      accessStatus: this.getAccessStatus(
+        user.accessExpiresAt,
+        user.blockedAt,
+        now,
+      ),
     };
   }
 }
