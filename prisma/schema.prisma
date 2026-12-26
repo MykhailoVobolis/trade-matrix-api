@@ -24,6 +24,7 @@ enum TwoFactorMethod {
 enum RegistryImportStatus {
   queued
   processing
+  awaiting_mapping
   completed
   failed
 }
@@ -164,18 +165,35 @@ model Session {
 }
 
 model RegistryImport {
-  id               String               @id @default(cuid())
-  userId           String
-  user             User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
-  originalFileName String
-  contentHash      String
-  fileSizeBytes    BigInt
-  status           RegistryImportStatus @default(queued)
-  rowCount         Int                  @default(0)
-  errorMessage     String?              @db.Text
-  startedAt        DateTime?            @map("started_at")
-  finishedAt       DateTime?            @map("finished_at")
-  records          RegistryRecord[]
+  id                                   String                 @id @default(cuid())
+  userId                               String
+  user                                 User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  originalFileName                     String
+  contentHash                          String
+  fileSizeBytes                        BigInt
+  status                               RegistryImportStatus   @default(queued)
+  rowCount                             Int                    @default(0)
+  errorMessage                         String?                @db.Text
+  failureCode                          String?                @map("failure_code")
+  startedAt                            DateTime?              @map("started_at")
+  finishedAt                           DateTime?              @map("finished_at")
+  mappingRevision                      Int                    @default(0) @map("mapping_revision")
+  mappingStartedAt                     DateTime?              @map("mapping_started_at")
+  mappingExpiresAt                     DateTime?              @map("mapping_expires_at")
+  processingAttemptId                  String?                @map("processing_attempt_id")
+  sourceEncoding                       String?                @map("source_encoding")
+  sourceHeaders                        Json?                  @map("source_headers")
+  sheetName                            String?                @map("sheet_name")
+  previewRows                          Json?                  @map("preview_rows")
+  assignments                          Json?
+  reviewRequiredFields                 Json?                  @map("review_required_fields")
+  unresolvedRequiredFields             Json?                  @map("unresolved_required_fields")
+  reviewOptionalFields                 Json?                  @map("review_optional_fields")
+  unresolvedOptionalFields             Json?                  @map("unresolved_optional_fields")
+  optionalCandidateSourceColumnIndices Json?                  @map("optional_candidate_source_column_indices")
+  dictionaryVersion                    String?                @map("dictionary_version")
+  payload                              RegistryImportPayload?
+  records                              RegistryRecord[]
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -185,6 +203,17 @@ model RegistryImport {
   @@index([status])
   @@index([userId, status])
   @@index([userId, createdAt])
+  @@index([status, mappingExpiresAt])
+}
+
+model RegistryImportPayload {
+  importId String         @id @map("import_id")
+  import   RegistryImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  content  Bytes
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("RegistryImportPayload")
 }
 
 model RegistryRecord {
@@ -195,6 +224,7 @@ model RegistryRecord {
   import   RegistryImport @relation(fields: [importId], references: [id], onDelete: Cascade)
 
   rowNumber              Int       @map("row_number")
+  importRowKey           String?   @map("import_row_key")
   sellerRegionCode       String?   @map("seller_region_code")
   sellerDistrictCode     String?   @map("seller_district_code")
   sellerTaxNumber        String?   @map("seller_tax_number")
@@ -236,6 +266,7 @@ model RegistryRecord {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
+  @@unique([importId, importRowKey])
   @@index([userId])
   @@index([importId])
   @@index([userId, sellerIpn])
