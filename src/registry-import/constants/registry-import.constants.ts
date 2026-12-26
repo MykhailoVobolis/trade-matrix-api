@@ -1,5 +1,5 @@
 export const REGISTRY_IMPORT_MAX_FILES = 10;
-export const REGISTRY_IMPORT_MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+export const REGISTRY_IMPORT_MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024;
 export const REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES = 50 * 1024 * 1024;
 export const REGISTRY_IMPORT_INSERT_BATCH_SIZE = 1000;
 export const REGISTRY_IMPORT_QUEUE_ATTEMPTS = 3;
@@ -51,7 +51,7 @@ export type RegistryImportColumnSpec = {
   occurrence: number;
 };
 
-export const REGISTRY_IMPORT_COLUMN_SPECS: RegistryImportColumnSpec[] = [
+export const REGISTRY_IMPORT_ALL_COLUMN_SPECS: RegistryImportColumnSpec[] = [
   {
     field: 'sellerRegionCode',
     header: 'Область (Продавець)',
@@ -144,5 +144,61 @@ export const REGISTRY_IMPORT_COLUMN_SPECS: RegistryImportColumnSpec[] = [
   { field: 'vatAmount', header: 'Сума ПДВ', occurrence: 1 },
 ];
 
+export type RegistryImportExpectedType = 'text' | 'date' | 'decimal';
+
+export type RegistryImportFieldPolicy = RegistryImportColumnSpec & {
+  required: boolean;
+  expectedType: RegistryImportExpectedType;
+  synonyms: string[];
+};
+
+const REQUIRED_FIELDS = new Set<RegistryRecordField>([
+  'sellerTaxNumber',
+  'sellerName',
+  'buyerRegionCode',
+  'buyerTaxNumber',
+  'buyerName',
+  'registrationNumber',
+  'invoiceNumber',
+  'invoiceDate',
+  'itemDescription',
+  'uktzedCode',
+  'unitName',
+  'quantity',
+  'unitPriceActual',
+  'supplyAmountWithoutVat',
+  'vatAmount',
+]);
+
+export const REGISTRY_IMPORT_COLUMN_SPECS: RegistryImportFieldPolicy[] =
+  REGISTRY_IMPORT_ALL_COLUMN_SPECS.filter(({ field }) =>
+    REQUIRED_FIELDS.has(field),
+  ).map((column) => ({
+    ...column,
+    required: true,
+    expectedType:
+      column.field === 'invoiceDate'
+        ? 'date'
+        : [
+              'quantity',
+              'unitPriceActual',
+              'supplyAmountWithoutVat',
+              'vatAmount',
+            ].includes(column.field)
+          ? 'decimal'
+          : 'text',
+    synonyms:
+      column.field === 'supplyAmountWithoutVat'
+        ? ['Сума без ПДВ', 'Обсяг без ПДВ']
+        : [],
+  }));
+
+export const REGISTRY_IMPORT_IGNORED_HEADERS =
+  REGISTRY_IMPORT_ALL_COLUMN_SPECS.filter(
+    ({ field }) => !REQUIRED_FIELDS.has(field),
+  ).map(({ header }) => header);
+
 export const REGISTRY_IMPORT_REQUIRED_HEADERS =
-  REGISTRY_IMPORT_COLUMN_SPECS.map((column) => column.header);
+  REGISTRY_IMPORT_COLUMN_SPECS.filter((column) => column.required).map(
+    (column) => column.header,
+  );

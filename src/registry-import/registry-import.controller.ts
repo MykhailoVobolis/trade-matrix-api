@@ -1,5 +1,6 @@
 import {
   Query,
+  Body,
   Controller,
   Delete,
   Get,
@@ -16,10 +17,15 @@ import {
   ApiBadRequestResponse,
   ApiBearerAuth,
   ApiBody,
+  ApiCreatedResponse,
   ApiConsumes,
+  ApiConflictResponse,
+  ApiGoneResponse,
+  ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
@@ -39,8 +45,13 @@ import { ListRegistryRecordsQueryDto } from './dto/list-registry-records-query.d
 import { RegistryImportStatsDto } from './dto/registry-import-stats.dto';
 import { RegistryRecordListResponseDto } from './dto/registry-record-list-response.dto';
 import { RegistryImportUploadResponseDto } from './dto/registry-import-upload-response.dto';
+import { RegistryImportItemDto } from './dto/registry-import-item.dto';
 import { RegistryImportService } from './registry-import.service';
 import { UploadedRegistryImportFile } from './types/registry-import-file.type';
+import { ConfirmRegistryImportMappingDto } from './dto/confirm-registry-import-mapping.dto';
+import { RegistryImportMappingDto } from './dto/registry-import-mapping.dto';
+import { BoundedMultipartStorage } from './bounded-multipart.storage';
+import { RegistryImportUploadAdmissionInterceptor } from './registry-import-upload-admission.interceptor';
 
 @ApiTags('registry-imports')
 @ApiBearerAuth()
@@ -50,7 +61,13 @@ export class RegistryImportController {
   constructor(private readonly registryImportService: RegistryImportService) {}
 
   @Post('upload')
-  @UseInterceptors(FilesInterceptor('files', REGISTRY_IMPORT_MAX_FILES))
+  @UseInterceptors(
+    RegistryImportUploadAdmissionInterceptor,
+    FilesInterceptor('files', REGISTRY_IMPORT_MAX_FILES, {
+      storage: new BoundedMultipartStorage(),
+      limits: { files: REGISTRY_IMPORT_MAX_FILES, fields: 10, fieldSize: 1024 },
+    }),
+  )
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -69,16 +86,21 @@ export class RegistryImportController {
     },
   })
   @ApiOperation({
-    summary: 'Upload up to 10 registry XLSX or CSV files for the current user',
+    summary: 'Upload registry XLSX or CSV files for the current user',
+    description:
+      'Accepts up to 10 files, 20 MiB per file and 50 MiB total per request. A file over its individual limit is reported independently so valid sibling files can still be admitted.',
   })
-  @ApiOkResponse({ type: RegistryImportUploadResponseDto })
+  @ApiCreatedResponse({ type: RegistryImportUploadResponseDto })
   @ApiBadRequestResponse({
     description: `Each file must be one of ${REGISTRY_IMPORT_SUPPORTED_EXTENSIONS.join(', ')} and must not exceed ${REGISTRY_IMPORT_MAX_FILE_SIZE_BYTES} bytes. The total upload size must not exceed ${REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES} bytes.`,
   })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
+  @ApiServiceUnavailableResponse({
+    description: 'Another registry upload is currently being received.',
+  })
   async uploadFiles(
     @CurrentUser() user: AuthenticatedUser,
-    @UploadedFiles() files: UploadedRegistryImportFile[],
+    @UploadedFiles() files: UploadedRegistryImportFile[] = [],
   ): Promise<RegistryImportUploadResponseDto> {
     return {
       items: await this.registryImportService.uploadFiles(user, files),
@@ -108,6 +130,59 @@ export class RegistryImportController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<RegistryImportStatsDto> {
     return this.registryImportService.getStats(user);
+  }
+
+  @Get(':id/mapping')
+  @ApiOperation({
+    summary: 'Get source column mapping for a waiting import',
+    description:
+      'Returns all Required targets, every source column with preview values, current automatic assignments, unknown source candidates, compatibility feedback and the mapping expiry deadline.',
+  })
+  @ApiParam({ name: 'id' })
+  @ApiOkResponse({ type: RegistryImportMappingDto })
+  @ApiNotFoundResponse({
+    description: 'Import not found for the current user.',
+  })
+  @ApiConflictResponse({ description: 'Import is not waiting for mapping.' })
+  @ApiGoneResponse({
+    description: 'Mapping review expired; upload the file again.',
+  })
+  async getMapping(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') importId: string,
+  ): Promise<RegistryImportMappingDto> {
+    return this.registryImportService.getMapping(user, importId);
+  }
+
+  @Post(':id/mapping')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Confirm source column mapping for an import',
+    description:
+      'Confirms assignments for all Required targets. Extra source columns can be left unassigned; compatibility warnings do not block confirmation.',
+  })
+  @ApiParam({ name: 'id' })
+  @ApiBody({ type: ConfirmRegistryImportMappingDto })
+  @ApiOkResponse({ type: RegistryImportItemDto })
+  @ApiBadRequestResponse({
+    description:
+      'Required mapping is missing, a target is unknown or Ignored, a source index is invalid, or a source/target is assigned more than once.',
+  })
+  @ApiNotFoundResponse({
+    description: 'Import not found for the current user.',
+  })
+  @ApiConflictResponse({
+    description: 'Mapping revision or import status is stale.',
+  })
+  @ApiGoneResponse({
+    description: 'Mapping review expired; upload the file again.',
+  })
+  async confirmMapping(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id') importId: string,
+    @Body() body: ConfirmRegistryImportMappingDto,
+  ): Promise<RegistryImportItemDto> {
+    return this.registryImportService.confirmMapping(user, importId, body);
   }
 
   @Get('records')

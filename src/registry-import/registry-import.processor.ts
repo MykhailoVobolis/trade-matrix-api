@@ -1,6 +1,7 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { Job } from 'bullmq';
+import { randomUUID } from 'crypto';
 import {
   REGISTRY_IMPORT_JOB_TIMEOUT_MS,
   REGISTRY_IMPORT_QUEUE_ATTEMPTS,
@@ -49,8 +50,9 @@ export class RegistryImportProcessor
       return;
     }
 
+    const attemptId = randomUUID();
     try {
-      await this.registryImportService.processQueuedImport(job.data);
+      await this.registryImportService.processQueuedImport(job.data, attemptId);
     } catch (error) {
       const isFinalAttempt =
         job.attemptsMade + 1 >= REGISTRY_IMPORT_QUEUE_ATTEMPTS;
@@ -58,6 +60,7 @@ export class RegistryImportProcessor
       if (isFinalAttempt) {
         await this.registryImportService.markQueueJobFailed(
           job.data.importId,
+          attemptId,
           'Failed to parse or persist the spreadsheet file after all retry attempts.',
         );
       }

@@ -10,11 +10,12 @@ export class ListRegistryImportsQueryDto {
 
   @ApiPropertyOptional({
     example: 'completed',
-    enum: ['queued', 'processing', 'completed', 'failed'],
+    enum: ['queued', 'processing', 'awaiting_mapping', 'completed', 'failed'],
   })
   @IsOptional()
-  @IsIn(['queued', 'processing', 'completed', 'failed'])
-  status?: 'queued' | 'processing' | 'completed' | 'failed';
+  @IsIn(['queued', 'processing', 'awaiting_mapping', 'completed', 'failed'])
+  status?:
+    'queued' | 'processing' | 'awaiting_mapping' | 'completed' | 'failed';
 
   @ApiPropertyOptional({ example: 1, default: 1 })
   @IsOptional()
