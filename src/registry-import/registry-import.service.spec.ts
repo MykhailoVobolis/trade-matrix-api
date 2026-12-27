@@ -2,7 +2,11 @@ jest.mock('@nestjs/bullmq', () => ({
   InjectQueue: () => () => undefined,
 }));
 
-import { GoneException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  GoneException,
+} from '@nestjs/common';
 import { RegistryImportStatus as PrismaRegistryImportStatus } from '@prisma/client';
 import { utils, write } from 'xlsx';
 import { ConfirmRegistryImportMappingDto } from './dto/confirm-registry-import-mapping.dto';
@@ -39,7 +43,13 @@ type ServiceInternals = {
     data: { importId: string; userId: string; mappingRevision: number },
     attemptId: string,
     file: UploadedRegistryImportFile,
-    confirmedAssignments: null,
+    confirmedAssignments:
+      | {
+          field: string;
+          sourceColumnIndex: number;
+          matchType: 'canonical' | 'synonym' | 'manual';
+        }[]
+      | null,
     preferredCsvEncoding: null,
   ): Promise<void>;
   analyzeColumnMapping(
@@ -83,6 +93,11 @@ type ServiceInternals = {
     attemptId: string,
     parsedRows: ParsedRegistryRecord[],
   ): Promise<string[]>;
+  toRegistryImportItemDto(
+    importRecord: Record<string, unknown>,
+    duplicateRowCount?: number | null,
+    savedRowCount?: number | null,
+  ): Record<string, unknown>;
 };
 
 describe('RegistryImportService mapping TTL configuration', () => {
@@ -271,6 +286,64 @@ describe('RegistryImportService duplicate reporting', () => {
   });
 });
 
+describe('RegistryImportService fingerprint policy recovery', () => {
+  it('prepares legacy queued attempts for v2 before replaying persisted mappings', async () => {
+    const legacyAssignments = [
+      {
+        field: 'registrationNumber',
+        sourceColumnIndex: 0,
+        matchType: 'canonical',
+      },
+      { field: 'sellerTaxNumber', sourceColumnIndex: 1, matchType: 'manual' },
+    ];
+    const repository = {
+      claimProcessing: jest.fn().mockResolvedValue(true),
+      findOwnedImportById: jest.fn().mockResolvedValue({
+        originalFileName: 'registry.csv',
+        fileSizeBytes: BigInt(12),
+        sourceEncoding: null,
+        dictionaryVersion: '1',
+        assignments: legacyAssignments,
+      }),
+      getPayload: jest.fn().mockResolvedValue({
+        content: Uint8Array.from(Buffer.from('source payload')),
+      }),
+      prepareProcessingAttemptForDictionaryVersion: jest
+        .fn()
+        .mockResolvedValue(true),
+    };
+    const service = new RegistryImportService(
+      repository as never,
+      {
+        getJob: jest.fn().mockResolvedValue(null),
+        add: jest.fn(),
+      } as never,
+    );
+    const internals = service as unknown as {
+      processWorkbookImport: (...args: unknown[]) => Promise<void>;
+    };
+    const processWorkbookImport = jest
+      .spyOn(internals, 'processWorkbookImport')
+      .mockResolvedValue(undefined);
+    const data = { importId: 'import-1', userId: 'user-1', mappingRevision: 1 };
+
+    await service.processQueuedImport(data, 'attempt-2');
+
+    expect(
+      repository.prepareProcessingAttemptForDictionaryVersion,
+    ).toHaveBeenCalledWith('import-1', 'user-1', 'attempt-2', '2', [
+      { field: 'sellerTaxNumber', sourceColumnIndex: 1, matchType: 'manual' },
+    ]);
+    expect(processWorkbookImport).toHaveBeenCalledWith(
+      data,
+      'attempt-2',
+      expect.objectContaining({ originalname: 'registry.csv' }),
+      [{ field: 'sellerTaxNumber', sourceColumnIndex: 1, matchType: 'manual' }],
+      null,
+    );
+  });
+});
+
 describe('RegistryImportService column mapping', () => {
   const repository = {} as never;
   const queue = { add: jest.fn() } as never;
@@ -282,14 +355,58 @@ describe('RegistryImportService column mapping', () => {
       (spec) => spec.header,
     );
 
-  it('treats both document numbers as required mapping targets with no optional targets', () => {
-    expect(REGISTRY_IMPORT_COLUMN_SPECS).toHaveLength(15);
+  it('uses exactly the 13 approved required fields and excludes ignored fields', () => {
+    expect(REGISTRY_IMPORT_COLUMN_SPECS).toHaveLength(13);
     expect(REGISTRY_IMPORT_COLUMN_SPECS.every((spec) => spec.required)).toBe(
       true,
     );
-    expect(REGISTRY_IMPORT_COLUMN_SPECS.map((spec) => spec.field)).toEqual(
-      expect.arrayContaining(['registrationNumber', 'invoiceNumber']),
+    expect(REGISTRY_IMPORT_COLUMN_SPECS.map((spec) => spec.field)).toEqual([
+      'sellerTaxNumber',
+      'sellerName',
+      'buyerRegionCode',
+      'buyerTaxNumber',
+      'buyerName',
+      'invoiceDate',
+      'itemDescription',
+      'uktzedCode',
+      'unitName',
+      'quantity',
+      'unitPriceActual',
+      'supplyAmountWithoutVat',
+      'vatAmount',
+    ]);
+    expect(REGISTRY_IMPORT_ALL_COLUMN_SPECS).toHaveLength(34);
+  });
+
+  it('rejects incomplete persisted assignments before converting or saving rows', async () => {
+    const repository = {
+      failAttempt: jest.fn().mockResolvedValue(true),
+      saveMappingAnalysis: jest.fn(),
+    };
+    const service = new RegistryImportService(repository as never, queue);
+    const internals = service as unknown as ServiceInternals;
+
+    await internals.processWorkbookImport(
+      { importId: 'import-1', userId: 'user-1', mappingRevision: 1 },
+      'attempt-1',
+      {
+        originalname: 'registry.csv',
+        size: 18,
+        contentHash: 'hash',
+        exceedsFileLimit: false,
+        buffer: Buffer.from('source header\nvalue', 'utf8'),
+      },
+      [{ field: 'sellerTaxNumber', sourceColumnIndex: 0, matchType: 'manual' }],
+      null,
     );
+
+    expect(repository.failAttempt).toHaveBeenCalledWith(
+      'import-1',
+      'attempt-1',
+      expect.stringContaining('sellerName'),
+      'MAPPING_INCOMPLETE',
+    );
+    expect(repository.saveMappingAnalysis).not.toHaveBeenCalled();
   });
 
   it('maps canonical headers and synonyms, but sends a required synonym-only match to review', () => {
@@ -364,16 +481,279 @@ describe('RegistryImportService column mapping', () => {
     ]);
   });
 
-  it('requires both document number columns and sends missing ones to mapping review', () => {
-    const headers = requiredHeaders().filter(
-      (header) => header !== 'Реєстраційний №' && header !== 'Номер ПН/РК',
-    );
+  it('does not require or map ignored document number columns', () => {
+    const headers = [...requiredHeaders(), 'Реєстраційний №', 'Номер ПН/РК'];
     const result = internals.analyzeColumnMapping(headers, [], 'Sheet1');
 
-    expect(result.needsReview).toBe(true);
-    expect(result.unresolvedRequiredFields).toEqual(
-      expect.arrayContaining(['registrationNumber', 'invoiceNumber']),
+    expect(result.needsReview).toBe(false);
+    expect(result.unresolvedRequiredFields).toEqual([]);
+    expect(result.assignments.map((item) => item.field)).not.toContain(
+      'registrationNumber',
     );
+    expect(result.assignments.map((item) => item.field)).not.toContain(
+      'invoiceNumber',
+    );
+  });
+
+  it.each(['registrationNumber', 'invoiceNumber', 'isExcluded'])(
+    'rejects ignored mapping target %s',
+    async (field) => {
+      const repository = {
+        getOwnedImportForMapping: jest.fn().mockResolvedValue({
+          status: PrismaRegistryImportStatus.awaiting_mapping,
+          failureCode: null,
+          mappingExpiresAt: new Date(Date.now() + 60_000),
+          mappingRevision: 1,
+          dictionaryVersion: '2',
+          sourceHeaders: [
+            { sourceColumnIndex: 0, header: 'Source', label: 'Source' },
+          ],
+        }),
+        updateConfirmedMapping: jest.fn(),
+      };
+      const service = new RegistryImportService(repository as never, queue);
+      const user = {
+        userId: 'user-1',
+        email: 'user@example.test',
+        sessionId: 'session-1',
+        role: 'USER',
+      } as const;
+
+      await expect(
+        service.confirmMapping(user, 'import-1', {
+          revision: 1,
+          assignments: [{ field, sourceColumnIndex: 0 }],
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(repository.updateConfirmedMapping).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not expose legacy document assignments from a pending mapping', async () => {
+    const expiresAt = new Date(Date.now() + 60_000);
+    const repository = {
+      getOwnedImportForMapping: jest
+        .fn()
+        .mockResolvedValueOnce({
+          status: PrismaRegistryImportStatus.awaiting_mapping,
+          failureCode: null,
+          mappingExpiresAt: expiresAt,
+          mappingRevision: 1,
+          dictionaryVersion: '1',
+          sheetName: 'Sheet1',
+          sourceHeaders: [
+            {
+              sourceColumnIndex: 0,
+              header: 'Registration',
+              label: 'Registration',
+            },
+            {
+              sourceColumnIndex: 1,
+              header: 'Seller tax id',
+              label: 'Seller tax id',
+            },
+          ],
+          previewRows: [['old-reg', '123']],
+          assignments: [
+            {
+              field: 'registrationNumber',
+              sourceColumnIndex: 0,
+              matchType: 'canonical',
+            },
+            {
+              field: 'sellerTaxNumber',
+              sourceColumnIndex: 1,
+              matchType: 'canonical',
+            },
+          ],
+          reviewRequiredFields: ['registrationNumber', 'sellerName'],
+          unresolvedRequiredFields: ['registrationNumber', 'sellerName'],
+          reviewOptionalFields: ['invoiceNumber'],
+          unresolvedOptionalFields: ['invoiceNumber'],
+          optionalCandidateSourceColumnIndices: [0],
+        })
+        .mockResolvedValueOnce({
+          status: PrismaRegistryImportStatus.awaiting_mapping,
+          failureCode: null,
+          mappingExpiresAt: expiresAt,
+          mappingRevision: 2,
+          dictionaryVersion: '2',
+          sheetName: 'Sheet1',
+          sourceHeaders: [
+            {
+              sourceColumnIndex: 0,
+              header: 'Registration',
+              label: 'Registration',
+            },
+            {
+              sourceColumnIndex: 1,
+              header: 'Seller tax id',
+              label: 'Seller tax id',
+            },
+          ],
+          previewRows: [['old-reg', '123']],
+          assignments: [
+            {
+              field: 'sellerTaxNumber',
+              sourceColumnIndex: 1,
+              matchType: 'canonical',
+            },
+          ],
+          reviewRequiredFields: ['sellerName'],
+          unresolvedRequiredFields: REGISTRY_IMPORT_COLUMN_SPECS.filter(
+            (spec) => spec.required && spec.field !== 'sellerTaxNumber',
+          ).map((spec) => spec.field),
+          reviewOptionalFields: [],
+          unresolvedOptionalFields: [],
+          optionalCandidateSourceColumnIndices: [0],
+        }),
+      refreshAwaitingMappingPolicy: jest.fn().mockResolvedValue('refreshed'),
+    };
+    const service = new RegistryImportService(repository as never, queue);
+    const user = {
+      userId: 'user-1',
+      email: 'user@example.test',
+      sessionId: 'session-1',
+      role: 'USER',
+    } as const;
+
+    const result = await service.getMapping(user, 'import-1');
+
+    expect(result.fields).toHaveLength(13);
+    expect(result.revision).toBe(2);
+    expect(result.dictionaryVersion).toBe('2');
+    expect(result.assignments).toEqual([
+      expect.objectContaining({ field: 'sellerTaxNumber' }),
+    ]);
+    expect(result.reviewRequiredFields).toEqual(['sellerName']);
+    expect(result.unresolvedRequiredFields).toHaveLength(12);
+    expect(result.reviewOptionalFields).toEqual([]);
+    expect(result.unresolvedOptionalFields).toEqual([]);
+    expect(result.mappingExpiresAt).toBe(expiresAt);
+    expect(repository.refreshAwaitingMappingPolicy).toHaveBeenCalledWith(
+      'import-1',
+      'user-1',
+      1,
+      expect.objectContaining({ dictionaryVersion: '2' }),
+    );
+  });
+
+  it('rejects a stale confirmation after refreshing a legacy mapping revision', async () => {
+    const expiresAt = new Date(Date.now() + 60_000);
+    const repository = {
+      getOwnedImportForMapping: jest
+        .fn()
+        .mockResolvedValueOnce({
+          status: PrismaRegistryImportStatus.awaiting_mapping,
+          failureCode: null,
+          mappingExpiresAt: expiresAt,
+          mappingRevision: 4,
+          dictionaryVersion: '1',
+          sourceHeaders: [],
+          previewRows: [],
+          assignments: [],
+        })
+        .mockResolvedValueOnce({
+          status: PrismaRegistryImportStatus.awaiting_mapping,
+          failureCode: null,
+          mappingExpiresAt: expiresAt,
+          mappingRevision: 5,
+          dictionaryVersion: '2',
+          sourceHeaders: [],
+          previewRows: [],
+          assignments: [],
+        }),
+      refreshAwaitingMappingPolicy: jest.fn().mockResolvedValue('refreshed'),
+      updateConfirmedMapping: jest.fn(),
+    };
+    const service = new RegistryImportService(repository as never, queue);
+    const user = {
+      userId: 'user-1',
+      email: 'user@example.test',
+      sessionId: 'session-1',
+      role: 'USER',
+    } as const;
+
+    await expect(
+      service.confirmMapping(user, 'import-1', {
+        revision: 4,
+        assignments: [],
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(repository.updateConfirmedMapping).not.toHaveBeenCalled();
+  });
+
+  it.each(['expired', 'cleanup-race'])(
+    'returns 410 when expiry wins while refreshing a legacy mapping (%s)',
+    async (expiryRace) => {
+      const expiresAt = new Date(Date.now() + 60_000);
+      const legacyRecord = {
+        status: PrismaRegistryImportStatus.awaiting_mapping,
+        failureCode: null,
+        mappingExpiresAt: expiresAt,
+        mappingRevision: 1,
+        dictionaryVersion: '1',
+        sourceHeaders: [],
+        previewRows: [],
+        assignments: [],
+      };
+      const repository = {
+        getOwnedImportForMapping: jest
+          .fn()
+          .mockResolvedValueOnce(legacyRecord)
+          .mockResolvedValueOnce({
+            ...legacyRecord,
+            status: PrismaRegistryImportStatus.failed,
+            failureCode: 'MAPPING_EXPIRED',
+          }),
+        refreshAwaitingMappingPolicy: jest
+          .fn()
+          .mockResolvedValue(
+            expiryRace === 'expired' ? 'expired' : 'refreshed',
+          ),
+      };
+      if (expiryRace === 'expired') {
+        repository.getOwnedImportForMapping.mockResolvedValueOnce(legacyRecord);
+      }
+      const service = new RegistryImportService(repository as never, queue);
+      const user = {
+        userId: 'user-1',
+        email: 'user@example.test',
+        sessionId: 'session-1',
+        role: 'USER',
+      } as const;
+
+      await expect(service.getMapping(user, 'import-1')).rejects.toBeInstanceOf(
+        GoneException,
+      );
+    },
+  );
+
+  it('does not expose legacy ignored targets in import list items', () => {
+    const row = internals.toRegistryImportItemDto({
+      id: 'import-1',
+      originalFileName: 'registry.csv',
+      status: PrismaRegistryImportStatus.awaiting_mapping,
+      fileSizeBytes: BigInt(100),
+      rowCount: 0,
+      errorMessage: null,
+      createdAt: new Date(),
+      startedAt: null,
+      finishedAt: null,
+      mappingRevision: 1,
+      failureCode: null,
+      mappingExpiresAt: new Date(Date.now() + 60_000),
+      reviewRequiredFields: ['registrationNumber', 'sellerName'],
+      unresolvedRequiredFields: ['invoiceNumber', 'sellerName'],
+      reviewOptionalFields: ['invoiceNumber'],
+      unresolvedOptionalFields: ['registrationNumber'],
+      optionalCandidateSourceColumnIndices: [],
+    });
+
+    expect(row.reviewRequiredFields).toEqual(['sellerName']);
+    expect(row.unresolvedRequiredFields).toEqual(['sellerName']);
+    expect(row.reviewOptionalFields).toEqual([]);
+    expect(row.unresolvedOptionalFields).toEqual([]);
   });
 
   it('does not create a review trigger for known Ignored columns', () => {
@@ -431,6 +811,112 @@ describe('RegistryImportService column mapping', () => {
       expect(Object.hasOwn(input, field)).toBe(false);
     }
     expect(input.isCanonical).toBe(false);
+  });
+
+  it('hashes the 13 normalized fields and ignores document numbers', () => {
+    const row = {
+      rowNumber: 2,
+      sellerTaxNumber: '123',
+      sellerName: 'Seller  Name',
+      buyerRegionCode: 'UA-32',
+      buyerTaxNumber: '456',
+      buyerName: 'Buyer',
+      invoiceDate: '2026-01-05',
+      itemDescription: 'Item',
+      uktzedCode: '1001.0',
+      unitName: 'kg',
+      quantity: '2',
+      unitPriceActual: '5',
+      supplyAmountWithoutVat: '10',
+      vatAmount: '2',
+      registrationNumber: 'reg-1',
+      invoiceNumber: 'invoice-1',
+    } as ParsedRegistryRecord;
+    const base = internals.toRegistryRecordCreateManyInputDraft(
+      'import-1',
+      'user-1',
+      row,
+    );
+
+    const fieldChanges: Partial<ParsedRegistryRecord>[] = [
+      { sellerTaxNumber: '124' },
+      { sellerName: 'Seller Other' },
+      { buyerRegionCode: 'UA-33' },
+      { buyerTaxNumber: '457' },
+      { buyerName: 'Buyer Other' },
+      { invoiceDate: '2026-01-06' },
+      { itemDescription: 'Other item' },
+      { uktzedCode: '1002' },
+      { unitName: 'pcs' },
+      { quantity: '3' },
+      { unitPriceActual: '6' },
+      { supplyAmountWithoutVat: '11' },
+      { vatAmount: '3' },
+    ];
+
+    for (const changes of fieldChanges) {
+      const changed = internals.toRegistryRecordCreateManyInputDraft(
+        'import-1',
+        'user-1',
+        { ...row, ...changes },
+      );
+      expect(changed.operationFingerprint).not.toBe(base.operationFingerprint);
+    }
+
+    const differentDocumentNumbers =
+      internals.toRegistryRecordCreateManyInputDraft('import-2', 'user-1', {
+        ...row,
+        registrationNumber: 'reg-2',
+        invoiceNumber: 'invoice-2',
+      });
+    expect(differentDocumentNumbers.operationFingerprint).toBe(
+      base.operationFingerprint,
+    );
+    expect(differentDocumentNumbers.duplicateGroupKey).toBe(
+      base.duplicateGroupKey,
+    );
+    expect(Object.hasOwn(differentDocumentNumbers, 'registrationNumber')).toBe(
+      false,
+    );
+    expect(Object.hasOwn(differentDocumentNumbers, 'invoiceNumber')).toBe(
+      false,
+    );
+  });
+
+  it('normalizes decimal scale but preserves source precision and structural text values', () => {
+    const row = {
+      rowNumber: 2,
+      sellerTaxNumber: '123',
+      sellerName: 'Seller',
+      buyerRegionCode: 'UA-32',
+      buyerTaxNumber: '456',
+      buyerName: 'Buyer',
+      invoiceDate: '2026-01-05',
+      itemDescription: 'Item|one',
+      uktzedCode: '1001',
+      unitName: 'kg',
+      quantity: '1,00',
+      unitPriceActual: '190511.508',
+      supplyAmountWithoutVat: '10',
+      vatAmount: '2',
+    } as ParsedRegistryRecord;
+    const fingerprint = (candidate: ParsedRegistryRecord) =>
+      internals.toRegistryRecordCreateManyInputDraft(
+        'import-1',
+        'user-1',
+        candidate,
+      ).operationFingerprint;
+
+    expect(fingerprint({ ...row, quantity: '1.0' })).toBe(fingerprint(row));
+    expect(fingerprint({ ...row, unitPriceActual: '190511.51' })).not.toBe(
+      fingerprint(row),
+    );
+    expect(
+      fingerprint({ ...row, itemDescription: 'Item', uktzedCode: 'one|1001' }),
+    ).not.toBe(fingerprint(row));
+    expect(
+      fingerprint({ ...row, itemDescription: 'Item|one\n"two"' }),
+    ).not.toBe(fingerprint(row));
   });
 
   it('persists repeated operation fingerprints from one source file', async () => {
@@ -565,7 +1051,7 @@ describe('RegistryImportService column mapping', () => {
     );
 
     expect(parsed.rows[1][0]).toBe('2024-01-01');
-    expect(parsed.rows[3][0]).toBe('2024-01-02');
+    expect(parsed.rows[2][0]).toBe('2024-01-02');
   });
 
   it('accounts for XLSX used-range row and column offsets when normalizing dates', () => {
@@ -603,7 +1089,112 @@ describe('RegistryImportService column mapping', () => {
     );
 
     expect(parsed.rows[1][0]).toBe('2024-01-01');
-    expect(parsed.rows[3][0]).toBe('2024-01-02');
+    expect(parsed.rows[2][0]).toBe('2024-01-02');
+  });
+
+  it('keeps date rows aligned when a formula returns an empty string', () => {
+    const worksheet = utils.aoa_to_sheet([
+      ['Imported date'],
+      [null],
+      [45292],
+      [45293],
+    ]);
+    worksheet.A2 = { t: 's', v: '', f: '""' };
+    worksheet['!ref'] = 'A1:A4';
+    const workbook = utils.book_new();
+    utils.book_append_sheet(workbook, worksheet, 'Sheet1');
+    const buffer = write(workbook, {
+      type: 'buffer',
+      bookType: 'xlsx',
+    }) as Buffer;
+    const parsed = internals.parseSpreadsheetRows(
+      {
+        originalname: 'formula-empty.xlsx',
+        size: buffer.length,
+        contentHash: 'hash',
+        exceedsFileLimit: false,
+        buffer,
+      },
+      [0],
+      null,
+      true,
+    );
+
+    expect(parsed.rows).toEqual([
+      ['Imported date'],
+      [''],
+      ['2024-01-01'],
+      ['2024-01-02'],
+    ]);
+  });
+
+  it('skips XLSX error-only rows consistently before date normalization', () => {
+    const worksheet = utils.aoa_to_sheet([
+      ['Imported date'],
+      [null],
+      [45292],
+      [45293],
+    ]);
+    worksheet.A2 = { t: 'e', v: 7, w: '#DIV/0!' };
+    worksheet['!ref'] = 'A1:A4';
+    const workbook = utils.book_new();
+    utils.book_append_sheet(workbook, worksheet, 'Sheet1');
+    const buffer = write(workbook, {
+      type: 'buffer',
+      bookType: 'xlsx',
+    }) as Buffer;
+    const parsed = internals.parseSpreadsheetRows(
+      {
+        originalname: 'error-row.xlsx',
+        size: buffer.length,
+        contentHash: 'hash',
+        exceedsFileLimit: false,
+        buffer,
+      },
+      [0],
+      null,
+      true,
+    );
+
+    expect(parsed.rows).toEqual([
+      ['Imported date'],
+      ['2024-01-01'],
+      ['2024-01-02'],
+    ]);
+  });
+
+  it('keeps an XLSX date formula error null when another cell keeps the row', () => {
+    const worksheet = utils.aoa_to_sheet([
+      ['Imported date', 'Item'],
+      [null, 'Valid data'],
+      [45292, 'Another item'],
+    ]);
+    worksheet.A2 = { t: 'e', v: 7, w: '#DIV/0!' };
+    worksheet['!ref'] = 'A1:B3';
+    const workbook = utils.book_new();
+    utils.book_append_sheet(workbook, worksheet, 'Sheet1');
+    const buffer = write(workbook, {
+      type: 'buffer',
+      bookType: 'xlsx',
+    }) as Buffer;
+    const parsed = internals.parseSpreadsheetRows(
+      {
+        originalname: 'mixed-error-row.xlsx',
+        size: buffer.length,
+        contentHash: 'hash',
+        exceedsFileLimit: false,
+        buffer,
+      },
+      [0],
+      null,
+      true,
+    );
+
+    expect(parsed.rows).toEqual([
+      ['Imported date', 'Item'],
+      [null, 'Valid data'],
+      ['2024-01-01', 'Another item'],
+    ]);
   });
 
   it('uses the first non-empty XLSX row as header when the used range starts blank', () => {
@@ -627,8 +1218,8 @@ describe('RegistryImportService column mapping', () => {
       buffer,
     });
 
-    expect(internals.getHeaderRowIndex(parsed.rows)).toBe(1);
-    expect(parsed.rows[2]).toEqual(['2024-01-01', 'Пшениця']);
+    expect(internals.getHeaderRowIndex(parsed.rows)).toBe(0);
+    expect(parsed.rows[1]).toEqual(['2024-01-01', 'Пшениця']);
   });
 
   it('returns 410 when mapping has already expired before the request', async () => {
@@ -701,6 +1292,7 @@ describe('RegistryImportService column mapping', () => {
       startedAt: null,
       finishedAt: null,
       mappingRevision: 4,
+      dictionaryVersion: '2',
       sourceHeaders: requiredFields.map((spec, sourceColumnIndex) => ({
         sourceColumnIndex,
         header: spec.header,
@@ -777,6 +1369,7 @@ describe('RegistryImportService column mapping', () => {
         ...completedImport,
         status: PrismaRegistryImportStatus.awaiting_mapping,
         mappingRevision: 4,
+        dictionaryVersion: '2',
         sourceHeaders: requiredFields.map((spec, sourceColumnIndex) => ({
           sourceColumnIndex,
           header: spec.header,

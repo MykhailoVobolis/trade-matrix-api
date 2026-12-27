@@ -1,6 +1,9 @@
 export const REGISTRY_IMPORT_MAX_FILES = 10;
 export const REGISTRY_IMPORT_MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024;
 export const REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES = 50 * 1024 * 1024;
+export const REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION = '2';
+export const REGISTRY_IMPORT_MAPPING_EXPIRY_BATCH_SIZE = 100;
+export const REGISTRY_IMPORT_UPLOAD_RECEIVE_TIMEOUT_MS = 5 * 60 * 1000;
 export const REGISTRY_IMPORT_INSERT_BATCH_SIZE = 1000;
 export const REGISTRY_IMPORT_QUEUE_ATTEMPTS = 3;
 export const REGISTRY_IMPORT_QUEUE_BACKOFF_MS = 5000;
@@ -158,8 +161,6 @@ const REQUIRED_FIELDS = new Set<RegistryRecordField>([
   'buyerRegionCode',
   'buyerTaxNumber',
   'buyerName',
-  'registrationNumber',
-  'invoiceNumber',
   'invoiceDate',
   'itemDescription',
   'uktzedCode',

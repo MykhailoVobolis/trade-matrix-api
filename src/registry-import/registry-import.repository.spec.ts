@@ -12,6 +12,161 @@ type RepositoryInternals = {
 };
 
 describe('RegistryImportRepository admission and worker fencing', () => {
+  it('clears partial legacy rows and advances only the active processing attempt to dictionary v2', async () => {
+    const transaction = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        {
+          status: RegistryImportStatus.processing,
+          processing_attempt_id: 'attempt-2',
+          dictionary_version: '1',
+        },
+      ]),
+      registryRecord: { deleteMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      registryImport: {
+        update: jest.fn().mockResolvedValue({ id: 'import-1' }),
+      },
+    };
+    const prisma = {
+      $transaction: jest.fn((work: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(work(transaction)),
+      ),
+    };
+    const repository = new RegistryImportRepository(prisma as never);
+
+    await expect(
+      repository.prepareProcessingAttemptForDictionaryVersion(
+        'import-1',
+        'user-1',
+        'attempt-2',
+        '2',
+        [{ field: 'sellerName', sourceColumnIndex: 1, matchType: 'canonical' }],
+      ),
+    ).resolves.toBe(true);
+
+    expect(transaction.registryRecord.deleteMany).toHaveBeenCalledWith({
+      where: { importId: 'import-1' },
+    });
+    expect(transaction.registryImport.update).toHaveBeenCalledWith({
+      where: { id: 'import-1' },
+      data: {
+        dictionaryVersion: '2',
+        assignments: [
+          { field: 'sellerName', sourceColumnIndex: 1, matchType: 'canonical' },
+        ],
+      },
+    });
+  });
+
+  it('bounds mapping expiry work and scopes request-triggered cleanup to one user', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const repository = new RegistryImportRepository({
+      registryImport: { findMany },
+    } as never);
+    const now = new Date('2026-12-27T12:00:00.000Z');
+
+    await repository.expireMappings(now, 'user-1');
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-1',
+        status: RegistryImportStatus.awaiting_mapping,
+        mappingExpiresAt: { lte: now },
+      },
+      select: { id: true },
+      orderBy: { mappingExpiresAt: 'asc' },
+      take: 100,
+    });
+  });
+
+  it('refreshes an awaiting mapping policy without extending its original deadline', async () => {
+    const expiresAt = new Date('2026-12-27T12:30:00.000Z');
+    let updatedData: Record<string, unknown> | undefined;
+    const update = jest.fn((args: { data: Record<string, unknown> }) => {
+      updatedData = args.data;
+      return Promise.resolve({ id: 'import-1' });
+    });
+    const transaction = {
+      $executeRaw: jest.fn().mockResolvedValue(0),
+      $queryRaw: jest.fn().mockResolvedValue([
+        {
+          status: RegistryImportStatus.awaiting_mapping,
+          mapping_revision: 3,
+          mapping_expires_at: expiresAt,
+          dictionary_version: '1',
+          failure_code: null,
+        },
+      ]),
+      registryImport: {
+        findFirst: jest.fn().mockResolvedValue({ contentHash: 'same-hash' }),
+        update,
+      },
+    };
+    const prisma = {
+      $transaction: jest.fn((work: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(work(transaction)),
+      ),
+    };
+    const repository = new RegistryImportRepository(prisma as never);
+
+    await expect(
+      repository.refreshAwaitingMappingPolicy('import-1', 'user-1', 3, {
+        assignments: [{ field: 'sellerName', sourceColumnIndex: 0 }],
+        reviewRequiredFields: ['sellerName'],
+        unresolvedRequiredFields: [],
+        dictionaryVersion: '2',
+      }),
+    ).resolves.toBe('refreshed');
+
+    expect(update).toHaveBeenCalledWith({
+      where: { id: 'import-1' },
+      data: {
+        mappingRevision: { increment: 1 },
+        dictionaryVersion: '2',
+        assignments: [{ field: 'sellerName', sourceColumnIndex: 0 }],
+        reviewRequiredFields: ['sellerName'],
+        unresolvedRequiredFields: [],
+        reviewOptionalFields: [],
+        unresolvedOptionalFields: [],
+      },
+    });
+    expect(updatedData).not.toHaveProperty('mappingExpiresAt');
+  });
+
+  it('reports expiry when cleanup wins a legacy mapping policy refresh race', async () => {
+    const transaction = {
+      $executeRaw: jest.fn().mockResolvedValue(0),
+      $queryRaw: jest.fn().mockResolvedValue([
+        {
+          status: RegistryImportStatus.failed,
+          mapping_revision: 3,
+          mapping_expires_at: new Date(Date.now() - 1),
+          dictionary_version: '1',
+          failure_code: 'MAPPING_EXPIRED',
+        },
+      ]),
+      registryImport: {
+        findFirst: jest.fn().mockResolvedValue({ contentHash: 'same-hash' }),
+        update: jest.fn(),
+      },
+    };
+    const prisma = {
+      $transaction: jest.fn((work: (tx: typeof transaction) => unknown) =>
+        Promise.resolve(work(transaction)),
+      ),
+    };
+    const repository = new RegistryImportRepository(prisma as never);
+
+    await expect(
+      repository.refreshAwaitingMappingPolicy('import-1', 'user-1', 3, {
+        assignments: [],
+        reviewRequiredFields: [],
+        unresolvedRequiredFields: [],
+        dictionaryVersion: '2',
+      }),
+    ).resolves.toBe('expired');
+    expect(transaction.registryImport.update).not.toHaveBeenCalled();
+  });
+
   it('lists imports only from the requesting user’s data space', async () => {
     const findMany = jest.fn().mockResolvedValue([]);
     const repository = new RegistryImportRepository({

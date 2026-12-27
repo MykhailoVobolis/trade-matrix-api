@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, RegistryImport, RegistryImportStatus } from '@prisma/client';
-import { REGISTRY_IMPORT_INSERT_BATCH_SIZE } from './constants/registry-import.constants';
+import {
+  REGISTRY_IMPORT_INSERT_BATCH_SIZE,
+  REGISTRY_IMPORT_MAPPING_EXPIRY_BATCH_SIZE,
+} from './constants/registry-import.constants';
 import { PrismaService } from '../prisma/prisma.service';
 
 export type CreateRegistryImportInput = {
@@ -12,6 +15,7 @@ export type CreateRegistryImportInput = {
   rowCount?: number;
   errorMessage?: string | null;
   failureCode?: string | null;
+  dictionaryVersion?: string | null;
   startedAt?: Date | null;
   finishedAt?: Date | null;
 };
@@ -302,6 +306,47 @@ export class RegistryImportRepository {
     return result.count === 1;
   }
 
+  async prepareProcessingAttemptForDictionaryVersion(
+    importId: string,
+    userId: string,
+    attemptId: string,
+    dictionaryVersion: string,
+    assignments?: Prisma.InputJsonValue,
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<
+        Array<{
+          status: RegistryImportStatus;
+          processing_attempt_id: string | null;
+          dictionary_version: string | null;
+        }>
+      >`
+        SELECT "status", "processing_attempt_id", "dictionary_version"
+        FROM "RegistryImport"
+        WHERE "id" = ${importId} AND "userId" = ${userId}
+        FOR UPDATE
+      `;
+      const row = rows[0];
+      if (
+        row?.status !== RegistryImportStatus.processing ||
+        row.processing_attempt_id !== attemptId
+      )
+        return false;
+      if (row.dictionary_version === dictionaryVersion) return true;
+
+      // Rows left by a pre-v2 attempt are partial and must not mix fingerprint versions.
+      await tx.registryRecord.deleteMany({ where: { importId } });
+      await tx.registryImport.update({
+        where: { id: importId },
+        data: {
+          dictionaryVersion,
+          ...(assignments === undefined ? {} : { assignments }),
+        },
+      });
+      return true;
+    });
+  }
+
   async saveMappingAnalysis(
     importId: string,
     attemptId: string,
@@ -423,6 +468,72 @@ export class RegistryImportRepository {
         },
       });
       return 'updated';
+    });
+  }
+
+  async refreshAwaitingMappingPolicy(
+    importId: string,
+    userId: string,
+    revision: number,
+    data: {
+      assignments: Prisma.InputJsonValue;
+      reviewRequiredFields: Prisma.InputJsonValue;
+      unresolvedRequiredFields: Prisma.InputJsonValue;
+      dictionaryVersion: string;
+    },
+  ): Promise<'refreshed' | 'current' | 'expired' | 'conflict' | 'missing'> {
+    return this.prisma.$transaction(async (tx) => {
+      const importMetadata = await tx.registryImport.findFirst({
+        where: { id: importId, userId },
+        select: { contentHash: true },
+      });
+      if (!importMetadata) return 'missing';
+      await this.lockFileAdmission(tx, userId, importMetadata.contentHash);
+      const rows = await tx.$queryRaw<
+        Array<{
+          status: RegistryImportStatus;
+          mapping_revision: number;
+          mapping_expires_at: Date | null;
+          dictionary_version: string | null;
+          failure_code: string | null;
+        }>
+      >`
+        SELECT "status", "mapping_revision", "mapping_expires_at", "dictionary_version", "failure_code"
+        FROM "RegistryImport"
+        WHERE "id" = ${importId} AND "userId" = ${userId}
+        FOR UPDATE
+      `;
+      const row = rows[0];
+      if (!row) return 'missing';
+      if (
+        row.status === RegistryImportStatus.failed &&
+        row.failure_code === 'MAPPING_EXPIRED'
+      )
+        return 'expired';
+      if (row.status !== RegistryImportStatus.awaiting_mapping)
+        return 'conflict';
+      if (row.dictionary_version === data.dictionaryVersion) return 'current';
+      if (row.mapping_revision !== revision) return 'conflict';
+
+      const now = new Date();
+      if (!row.mapping_expires_at || row.mapping_expires_at <= now) {
+        await this.expireMappingInTransaction(tx, importId, now);
+        return 'expired';
+      }
+
+      await tx.registryImport.update({
+        where: { id: importId },
+        data: {
+          mappingRevision: { increment: 1 },
+          dictionaryVersion: data.dictionaryVersion,
+          assignments: data.assignments,
+          reviewRequiredFields: data.reviewRequiredFields,
+          unresolvedRequiredFields: data.unresolvedRequiredFields,
+          reviewOptionalFields: [],
+          unresolvedOptionalFields: [],
+        },
+      });
+      return 'refreshed';
     });
   }
 
@@ -581,13 +692,16 @@ export class RegistryImportRepository {
     return true;
   }
 
-  async expireMappings(now: Date): Promise<number> {
+  async expireMappings(now: Date, userId?: string): Promise<number> {
     const expired = await this.prisma.registryImport.findMany({
       where: {
+        ...(userId ? { userId } : {}),
         status: RegistryImportStatus.awaiting_mapping,
         mappingExpiresAt: { lte: now },
       },
       select: { id: true },
+      orderBy: { mappingExpiresAt: 'asc' },
+      take: REGISTRY_IMPORT_MAPPING_EXPIRY_BATCH_SIZE,
     });
     let count = 0;
     for (const item of expired)

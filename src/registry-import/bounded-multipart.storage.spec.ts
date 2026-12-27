@@ -47,14 +47,17 @@ describe('BoundedMultipartStorage', () => {
     expect(validSibling.contentHash).toEqual(expect.any(String));
   });
 
-  it('stops buffering later files after the request total limit is exceeded', async () => {
-    const request = {} as Request;
+  it('aborts the request immediately when the aggregate byte limit is exceeded', async () => {
+    const destroyRequest = jest.fn();
+    const request = { destroy: destroyRequest } as unknown as Request;
     const first = await processFile(request, [Buffer.alloc(7, 1)]);
-    const totalExceeded = await processFile(request, [Buffer.alloc(6, 2)]);
+    await expect(
+      processFile(request, [Buffer.alloc(6, 2)]),
+    ).rejects.toMatchObject({ status: 413 });
 
     expect(first.buffer).toEqual(Buffer.alloc(7, 1));
-    expect(totalExceeded.size).toBe(6);
-    expect(totalExceeded.buffer).toBeUndefined();
-    expect(totalExceeded.contentHash).toBe('');
+    expect(destroyRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 413 }),
+    );
   });
 });

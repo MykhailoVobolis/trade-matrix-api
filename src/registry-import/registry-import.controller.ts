@@ -25,6 +25,8 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiParam,
+  ApiPayloadTooLargeResponse,
+  ApiRequestTimeoutResponse,
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -35,7 +37,6 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import {
   REGISTRY_IMPORT_MAX_FILES,
-  REGISTRY_IMPORT_MAX_FILE_SIZE_BYTES,
   REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES,
   REGISTRY_IMPORT_SUPPORTED_EXTENSIONS,
 } from './constants/registry-import.constants';
@@ -88,11 +89,18 @@ export class RegistryImportController {
   @ApiOperation({
     summary: 'Upload registry XLSX or CSV files for the current user',
     description:
-      'Accepts up to 10 files, 20 MiB per file and 50 MiB total per request. A file over its individual limit is reported independently so valid sibling files can still be admitted.',
+      'Accepts up to 10 files, 20 MiB per file and 50 MiB total per request. A file over its individual limit is reported independently so valid sibling files can still be admitted while the aggregate limit is respected. Requests over 50 MiB are stopped with HTTP 413; requests whose body is not received within 5 minutes are stopped with HTTP 408.',
   })
   @ApiCreatedResponse({ type: RegistryImportUploadResponseDto })
   @ApiBadRequestResponse({
-    description: `Each file must be one of ${REGISTRY_IMPORT_SUPPORTED_EXTENSIONS.join(', ')} and must not exceed ${REGISTRY_IMPORT_MAX_FILE_SIZE_BYTES} bytes. The total upload size must not exceed ${REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES} bytes.`,
+    description: `Each file must be one of ${REGISTRY_IMPORT_SUPPORTED_EXTENSIONS.join(', ')}. No more than ${REGISTRY_IMPORT_MAX_FILES} files may be sent in one request.`,
+  })
+  @ApiPayloadTooLargeResponse({
+    description: `The total upload size must not exceed ${REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES} bytes.`,
+  })
+  @ApiRequestTimeoutResponse({
+    description:
+      'The multipart request body was not received within 5 minutes.',
   })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
   @ApiServiceUnavailableResponse({

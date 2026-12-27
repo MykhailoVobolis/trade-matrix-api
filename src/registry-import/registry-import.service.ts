@@ -20,6 +20,7 @@ import {
   REGISTRY_IMPORT_ALL_COLUMN_SPECS,
   REGISTRY_IMPORT_IGNORED_HEADERS,
   REGISTRY_IMPORT_INSERT_BATCH_SIZE,
+  REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION,
   REGISTRY_IMPORT_MAX_FILE_SIZE_BYTES,
   REGISTRY_IMPORT_MAX_FILES,
   REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES,
@@ -70,6 +71,7 @@ type RegistryImportRecord = {
   sheetName?: string | null;
   previewRows?: Prisma.JsonValue | null;
   assignments?: Prisma.JsonValue | null;
+  dictionaryVersion?: string | null;
 };
 
 type ParsedWorkbook = {
@@ -181,7 +183,7 @@ export class RegistryImportService {
     user: AuthenticatedUser,
     query: ListRegistryImportsQueryDto,
   ): Promise<RegistryImportListResponseDto> {
-    await this.registryImportRepository.expireMappings(new Date());
+    await this.registryImportRepository.expireMappings(new Date(), user.userId);
     const page = query.page ?? 1;
     const perPage = query.perPage ?? 5;
     const skip = (page - 1) * perPage;
@@ -231,7 +233,7 @@ export class RegistryImportService {
   }
 
   async getStats(user: AuthenticatedUser): Promise<RegistryImportStatsDto> {
-    await this.registryImportRepository.expireMappings(new Date());
+    await this.registryImportRepository.expireMappings(new Date(), user.userId);
     const [
       completedCount,
       processingCount,
@@ -281,7 +283,7 @@ export class RegistryImportService {
     user: AuthenticatedUser,
     importId: string,
   ): Promise<RegistryImportMappingDto> {
-    const record = await this.registryImportRepository.getOwnedImportForMapping(
+    let record = await this.registryImportRepository.getOwnedImportForMapping(
       importId,
       user.userId,
     );
@@ -297,7 +299,7 @@ export class RegistryImportService {
         'This import is not waiting for column mapping.',
       );
     }
-    const now = new Date();
+    let now = new Date();
     if (!record.mappingExpiresAt || record.mappingExpiresAt <= now) {
       const expired = await this.registryImportRepository.expireMapping(
         importId,
@@ -333,11 +335,129 @@ export class RegistryImportService {
         message: 'Column mapping expired. Upload the file again.',
       });
     }
+    const validFields = new Set<string>(
+      REGISTRY_IMPORT_COLUMN_SPECS.map((spec) => spec.field),
+    );
+    const storedAssignments = this.readJsonArray<StoredAssignment>(
+      record.assignments,
+    ).filter((assignment) => validFields.has(assignment.field));
+    if (
+      record.dictionaryVersion !== REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION
+    ) {
+      const assignedFields = new Set(
+        storedAssignments.map((assignment) => assignment.field),
+      );
+      const unresolvedRequiredFields = REGISTRY_IMPORT_COLUMN_SPECS.filter(
+        (spec) => spec.required && !assignedFields.has(spec.field),
+      ).map((spec) => spec.field);
+      const reviewRequiredFields = [
+        ...new Set([
+          ...this.readJsonArray<string>(record.reviewRequiredFields).filter(
+            (field) => validFields.has(field),
+          ),
+          ...unresolvedRequiredFields,
+        ]),
+      ];
+      const outcome =
+        await this.registryImportRepository.refreshAwaitingMappingPolicy(
+          importId,
+          user.userId,
+          record.mappingRevision,
+          {
+            assignments: storedAssignments,
+            reviewRequiredFields,
+            unresolvedRequiredFields,
+            dictionaryVersion: REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION,
+          },
+        );
+      if (outcome === 'expired') {
+        throw new GoneException({
+          code: 'MAPPING_EXPIRED',
+          message: 'Column mapping expired. Upload the file again.',
+        });
+      }
+      if (outcome === 'missing')
+        throw new NotFoundException('Registry import not found');
+      if (outcome === 'conflict') {
+        const latest =
+          await this.registryImportRepository.getOwnedImportForMapping(
+            importId,
+            user.userId,
+          );
+        if (latest?.failureCode === 'MAPPING_EXPIRED') {
+          throw new GoneException({
+            code: 'MAPPING_EXPIRED',
+            message: 'Column mapping expired. Upload the file again.',
+          });
+        }
+        throw new ConflictException(
+          'The mapping review is no longer current. Reload the import and try again.',
+        );
+      }
+      record = await this.registryImportRepository.getOwnedImportForMapping(
+        importId,
+        user.userId,
+      );
+      if (!record) throw new NotFoundException('Registry import not found');
+      if (record.failureCode === 'MAPPING_EXPIRED') {
+        throw new GoneException({
+          code: 'MAPPING_EXPIRED',
+          message: 'Column mapping expired. Upload the file again.',
+        });
+      }
+      if (record.status !== PrismaRegistryImportStatus.awaiting_mapping)
+        throw new ConflictException(
+          'This import is no longer waiting for column mapping.',
+        );
+    }
+
+    now = new Date();
+    if (!record.mappingExpiresAt || record.mappingExpiresAt <= now) {
+      const expired = await this.registryImportRepository.expireMapping(
+        importId,
+        now,
+      );
+      const latest =
+        expired === true
+          ? null
+          : await this.registryImportRepository.getOwnedImportForMapping(
+              importId,
+              user.userId,
+            );
+      if (expired || latest?.failureCode === 'MAPPING_EXPIRED') {
+        throw new GoneException({
+          code: 'MAPPING_EXPIRED',
+          message: 'Column mapping expired. Upload the file again.',
+        });
+      }
+      if (
+        !latest ||
+        latest.status !== PrismaRegistryImportStatus.awaiting_mapping
+      )
+        throw new ConflictException(
+          'This import is no longer waiting for column mapping.',
+        );
+      if (!latest.mappingExpiresAt || latest.mappingExpiresAt <= new Date()) {
+        throw new GoneException({
+          code: 'MAPPING_EXPIRED',
+          message: 'Column mapping expired. Upload the file again.',
+        });
+      }
+      record = latest;
+      now = new Date();
+    }
+
     const columns = this.readJsonArray<SourceColumn>(record.sourceHeaders);
     const previewRows = this.readJsonArray<string[]>(record.previewRows);
     const assignments = this.readJsonArray<StoredAssignment>(
       record.assignments,
-    );
+    ).filter((assignment) => validFields.has(assignment.field));
+    if (!record.mappingExpiresAt) {
+      throw new GoneException({
+        code: 'MAPPING_EXPIRED',
+        message: 'Column mapping expired. Upload the file again.',
+      });
+    }
     const remainingSeconds = Math.max(
       0,
       Math.ceil((record.mappingExpiresAt.getTime() - now.getTime()) / 1000),
@@ -367,16 +487,12 @@ export class RegistryImportService {
       assignments,
       reviewRequiredFields: this.readJsonArray<string>(
         record.reviewRequiredFields,
-      ),
+      ).filter((field) => validFields.has(field)),
       unresolvedRequiredFields: this.readJsonArray<string>(
         record.unresolvedRequiredFields,
-      ),
-      reviewOptionalFields: this.readJsonArray<string>(
-        record.reviewOptionalFields,
-      ),
-      unresolvedOptionalFields: this.readJsonArray<string>(
-        record.unresolvedOptionalFields,
-      ),
+      ).filter((field) => validFields.has(field)),
+      reviewOptionalFields: [],
+      unresolvedOptionalFields: [],
       optionalCandidateSourceColumnIndices: this.readJsonArray<number>(
         record.optionalCandidateSourceColumnIndices,
       ),
@@ -405,6 +521,15 @@ export class RegistryImportService {
         code: 'MAPPING_EXPIRED',
         message: 'Column mapping expired. Upload the file again.',
       });
+    }
+    if (
+      record.status === PrismaRegistryImportStatus.awaiting_mapping &&
+      record.dictionaryVersion !== REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION
+    ) {
+      await this.getMapping(user, importId);
+      throw new ConflictException(
+        'The mapping review was updated. Reload the import and try again.',
+      );
     }
     if (
       record.status !== PrismaRegistryImportStatus.awaiting_mapping ||
@@ -662,6 +787,7 @@ export class RegistryImportService {
               : PrismaRegistryImportStatus.queued,
             errorMessage: validationError,
             finishedAt: validationError ? new Date() : null,
+            dictionaryVersion: REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION,
           },
           validationError ? undefined : file.buffer,
         );
@@ -794,6 +920,25 @@ export class RegistryImportService {
       return;
     }
 
+    const currentFields = new Set<string>(
+      REGISTRY_IMPORT_COLUMN_SPECS.map((spec) => spec.field),
+    );
+    const confirmedAssignments =
+      data.mappingRevision > 0
+        ? this.readJsonArray<StoredAssignment>(importRecord.assignments).filter(
+            (assignment) => currentFields.has(assignment.field),
+          )
+        : null;
+    const prepared =
+      await this.registryImportRepository.prepareProcessingAttemptForDictionaryVersion(
+        data.importId,
+        data.userId,
+        attemptId,
+        REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION,
+        confirmedAssignments === null ? undefined : confirmedAssignments,
+      );
+    if (!prepared) return;
+
     const file: UploadedRegistryImportFile = {
       originalname: importRecord.originalFileName,
       buffer: Buffer.from(payload.content),
@@ -805,9 +950,7 @@ export class RegistryImportService {
       data,
       attemptId,
       file,
-      data.mappingRevision > 0
-        ? this.readJsonArray<StoredAssignment>(importRecord.assignments)
-        : null,
+      confirmedAssignments,
       importRecord.sourceEncoding,
     );
   }
@@ -923,11 +1066,25 @@ export class RegistryImportService {
           needsReview: analysis.needsReview,
           mappingStartedAt,
           expiresAt,
-          dictionaryVersion: '1',
+          dictionaryVersion: REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION,
         },
       );
       if (!saved || analysis.needsReview) return;
       assignments = analysis.assignments;
+    }
+
+    const assignedFields = new Set(assignments.map((item) => item.field));
+    const missingRequiredFields = REGISTRY_IMPORT_COLUMN_SPECS.filter(
+      (spec) => spec.required && !assignedFields.has(spec.field),
+    ).map((spec) => spec.field);
+    if (missingRequiredFields.length) {
+      await this.registryImportRepository.failAttempt(
+        data.importId,
+        attemptId,
+        `Required mappings are missing: ${missingRequiredFields.join(', ')}.`,
+        'MAPPING_INCOMPLETE',
+      );
+      return;
     }
 
     const assignmentsByField = new Map(
@@ -1223,9 +1380,11 @@ export class RegistryImportService {
       row.sellerTaxNumber,
     );
     const buyerTaxNumber = this.toOptionalNumericIdentifier(row.buyerTaxNumber);
-    const registrationNumber = this.toOptionalString(row.registrationNumber);
-    const invoiceNumber = this.toOptionalString(row.invoiceNumber);
+    const sellerName = this.toOptionalString(row.sellerName);
+    const buyerRegionCode = this.toOptionalString(row.buyerRegionCode);
+    const buyerName = this.toOptionalString(row.buyerName);
     const invoiceDate = this.toOptionalDate(row.invoiceDate);
+    const unitPriceActual = this.toOptionalDecimal(row.unitPriceActual);
     const supplyAmountWithoutVat = this.toOptionalDecimal(
       row.supplyAmountWithoutVat,
     );
@@ -1234,23 +1393,20 @@ export class RegistryImportService {
     const unitName = this.toOptionalString(row.unitName);
     const quantity = this.toOptionalDecimal(row.quantity);
     const uktzedCode = this.normalizeUktzedCode(row.uktzedCode);
-    const amountWithVat = this.sumDecimalStrings(
-      supplyAmountWithoutVat,
-      vatAmount,
-    );
     const operationFingerprint = this.buildOperationFingerprint({
-      registrationNumber,
-      invoiceNumber,
-      invoiceDate,
       sellerTaxNumber,
+      sellerName,
+      buyerRegionCode,
       buyerTaxNumber,
+      buyerName,
+      invoiceDate,
       itemDescription,
+      uktzedCode,
       unitName,
       quantity,
+      unitPriceActual,
       supplyAmountWithoutVat,
       vatAmount,
-      amountWithVat,
-      uktzedCode,
     });
 
     return {
@@ -1260,18 +1416,16 @@ export class RegistryImportService {
       rowNumber: row.rowNumber,
       importRowKey: String(row.rowNumber),
       sellerTaxNumber,
-      sellerName: this.toOptionalString(row.sellerName),
-      buyerRegionCode: this.toOptionalString(row.buyerRegionCode),
+      sellerName,
+      buyerRegionCode,
       buyerTaxNumber,
-      buyerName: this.toOptionalString(row.buyerName),
-      registrationNumber,
-      invoiceNumber,
+      buyerName,
       invoiceDate,
       itemDescription,
       uktzedCode,
       unitName,
       quantity,
-      unitPriceActual: this.toOptionalDecimal(row.unitPriceActual),
+      unitPriceActual,
       supplyAmountWithoutVat,
       vatAmount,
       operationFingerprint,
@@ -1283,25 +1437,19 @@ export class RegistryImportService {
   private getNormalizedDataRows(
     rows: (string | number | boolean | Date | null)[][],
   ): string[][] {
-    const normalizedRows = rows.map((row) =>
-      row.map((value) => this.normalizeCellValue(value)),
-    );
-
-    let lastNonEmptyRowIndex = -1;
-
-    normalizedRows.forEach((row, index) => {
-      if (row.some((value) => value.length > 0)) {
-        lastNonEmptyRowIndex = index;
+    const normalizedRows: string[][] = [];
+    for (const row of rows) {
+      let lastNonEmptyCellIndex = -1;
+      for (let index = 0; index < row.length; index += 1) {
+        const value = this.normalizeCellValue(row[index]);
+        row[index] = value;
+        if (value.length > 0) lastNonEmptyCellIndex = index;
       }
-    });
-
-    if (lastNonEmptyRowIndex === -1) {
-      return [];
+      if (lastNonEmptyCellIndex < 0) continue;
+      row.length = lastNonEmptyCellIndex + 1;
+      normalizedRows.push(row as string[]);
     }
-
-    return normalizedRows
-      .slice(0, lastNonEmptyRowIndex + 1)
-      .filter((row) => row.some((value) => value.length > 0));
+    return normalizedRows;
   }
 
   private getHeaderRowIndex(
@@ -1487,21 +1635,6 @@ export class RegistryImportService {
     return new Prisma.Decimal(value).toFixed();
   }
 
-  private sumDecimalStrings(
-    left: string | null,
-    right: string | null,
-  ): string | null {
-    if (!left && !right) {
-      return null;
-    }
-
-    const total = new Prisma.Decimal(left ?? '0').plus(
-      new Prisma.Decimal(right ?? '0'),
-    );
-
-    return total.toFixed();
-  }
-
   private formatDateForFingerprint(value: Date | null): string {
     if (!value) {
       return '';
@@ -1519,35 +1652,40 @@ export class RegistryImportService {
   }
 
   private buildOperationFingerprint(parts: {
-    registrationNumber: string | null;
-    invoiceNumber: string | null;
-    invoiceDate: Date | null;
     sellerTaxNumber: string | null;
+    sellerName: string | null;
+    buyerRegionCode: string | null;
     buyerTaxNumber: string | null;
+    buyerName: string | null;
+    invoiceDate: Date | null;
     itemDescription: string | null;
+    uktzedCode: string | null;
     unitName: string | null;
     quantity: string | null;
+    unitPriceActual: string | null;
     supplyAmountWithoutVat: string | null;
     vatAmount: string | null;
-    amountWithVat: string | null;
-    uktzedCode: string | null;
   }): string {
-    const fingerprintPayload = [
-      this.normalizeTextForFingerprint(parts.registrationNumber),
-      this.normalizeTextForFingerprint(parts.invoiceNumber),
-      this.formatDateForFingerprint(parts.invoiceDate),
+    const fingerprintPayload = JSON.stringify([
+      'registry-row-v2',
       this.normalizeTextForFingerprint(parts.sellerTaxNumber),
+      this.normalizeTextForFingerprint(parts.sellerName),
+      this.normalizeTextForFingerprint(parts.buyerRegionCode),
       this.normalizeTextForFingerprint(parts.buyerTaxNumber),
+      this.normalizeTextForFingerprint(parts.buyerName),
+      this.formatDateForFingerprint(parts.invoiceDate),
       this.normalizeTextForFingerprint(parts.itemDescription),
+      this.normalizeTextForFingerprint(parts.uktzedCode),
       this.normalizeTextForFingerprint(parts.unitName),
       this.normalizeNumericForFingerprint(parts.quantity),
+      this.normalizeNumericForFingerprint(parts.unitPriceActual),
       this.normalizeNumericForFingerprint(parts.supplyAmountWithoutVat),
       this.normalizeNumericForFingerprint(parts.vatAmount),
-      this.normalizeNumericForFingerprint(parts.amountWithVat),
-      this.normalizeTextForFingerprint(parts.uktzedCode),
-    ].join('|');
+    ]);
 
-    return createHash('sha256').update(fingerprintPayload).digest('hex');
+    return createHash('sha256')
+      .update(fingerprintPayload, 'utf8')
+      .digest('hex');
   }
 
   private buildRegistryRecordWhere(
@@ -1671,6 +1809,9 @@ export class RegistryImportService {
     savedRowCount: number | null = null,
   ): RegistryImportItemDto {
     const sizeBytes = Number(importRecord.fileSizeBytes);
+    const validFields = new Set<string>(
+      REGISTRY_IMPORT_COLUMN_SPECS.map((spec) => spec.field),
+    );
     const remainingSeconds = importRecord.mappingExpiresAt
       ? Math.max(
           0,
@@ -1703,16 +1844,12 @@ export class RegistryImportService {
         importRecord.status === PrismaRegistryImportStatus.awaiting_mapping,
       reviewRequiredFields: this.readJsonArray<string>(
         importRecord.reviewRequiredFields,
-      ),
+      ).filter((field) => validFields.has(field)),
       unresolvedRequiredFields: this.readJsonArray<string>(
         importRecord.unresolvedRequiredFields,
-      ),
-      reviewOptionalFields: this.readJsonArray<string>(
-        importRecord.reviewOptionalFields,
-      ),
-      unresolvedOptionalFields: this.readJsonArray<string>(
-        importRecord.unresolvedOptionalFields,
-      ),
+      ).filter((field) => validFields.has(field)),
+      reviewOptionalFields: [],
+      unresolvedOptionalFields: [],
       optionalCandidateSourceColumnIndices: this.readJsonArray<number>(
         importRecord.optionalCandidateSourceColumnIndices,
       ),
@@ -1759,21 +1896,33 @@ export class RegistryImportService {
       header: 1,
       raw: true,
       defval: null,
-      blankrows: true,
+      blankrows: false,
     });
     const worksheetReference = (firstSheet as { '!ref'?: string })['!ref'];
     const worksheetRangeStart = worksheetReference
       ? utils.decode_range(worksheetReference).s
       : { r: 0, c: 0 };
+    const worksheetRange = worksheetReference
+      ? utils.decode_range(worksheetReference)
+      : null;
+    const worksheetRowIndexes = worksheetRange
+      ? this.getSheetToJsonRowIndexes(
+          firstSheet,
+          worksheetRange.s.r,
+          worksheetRange.e.r,
+          worksheetRange.s.c,
+          worksheetRange.e.c,
+        )
+      : rows.map((_, index) => index);
 
     this.normalizeXlsxDateColumns(
       firstSheet,
       rows,
       additionalDateColumnIndexes,
       !onlyAssignedXlsxDateColumns,
-      worksheetRangeStart.r,
       worksheetRangeStart.c,
       this.getHeaderRowIndex(rows),
+      worksheetRowIndexes,
     );
 
     return {
@@ -1903,9 +2052,9 @@ export class RegistryImportService {
     rows: (string | number | boolean | Date | null)[][],
     additionalDateColumnIndexes: number[] = [],
     includeHeaderDateColumns = true,
-    firstWorksheetRowIndex = 0,
     firstWorksheetColumnIndex = 0,
     headerRowIndex = 0,
+    worksheetRowIndexes: number[] = [],
   ): void {
     if (rows.length === 0 || headerRowIndex < 0) {
       return;
@@ -1935,10 +2084,10 @@ export class RegistryImportService {
     }
 
     rows.slice(headerRowIndex + 1).forEach((row, rowOffset) => {
-      const denseRow = this.getDenseWorksheetRow(
-        sheet,
-        firstWorksheetRowIndex + headerRowIndex + rowOffset + 1,
-      );
+      const physicalRowIndex =
+        worksheetRowIndexes[headerRowIndex + rowOffset + 1];
+      if (physicalRowIndex === undefined) return;
+      const denseRow = this.getDenseWorksheetRow(sheet, physicalRowIndex);
 
       if (!denseRow) {
         return;
@@ -1955,6 +2104,46 @@ export class RegistryImportService {
         }
       }
     });
+  }
+
+  private getSheetToJsonRowIndexes(
+    sheet: unknown,
+    firstRowIndex: number,
+    lastRowIndex: number,
+    firstColumnIndex: number,
+    lastColumnIndex: number,
+  ): number[] {
+    const indexes: number[] = [];
+    for (
+      let rowIndex = firstRowIndex;
+      rowIndex <= lastRowIndex;
+      rowIndex += 1
+    ) {
+      const row = this.getDenseWorksheetRow(sheet, rowIndex);
+      if (!row) continue;
+      let isEmpty = true;
+      for (
+        let columnIndex = firstColumnIndex;
+        columnIndex <= lastColumnIndex;
+        columnIndex += 1
+      ) {
+        const cell = this.toDenseWorksheetCell(row[columnIndex]);
+        if (!cell?.t) continue;
+        let value = cell.v;
+        if (cell.t === 'z') {
+          if (value == null) value = null;
+          else continue;
+        } else if (cell.t === 'e') {
+          value = value === 0 ? null : undefined;
+        }
+        if (value !== null && value !== undefined) {
+          isEmpty = false;
+          break;
+        }
+      }
+      if (!isEmpty) indexes.push(rowIndex);
+    }
+    return indexes;
   }
 
   private getDenseWorksheetRow(
@@ -1976,7 +2165,11 @@ export class RegistryImportService {
   ): string | null {
     const denseCell = this.toDenseWorksheetCell(cell);
 
-    if (denseCell && typeof denseCell.v === 'number') {
+    if (denseCell?.t === 'e') {
+      return null;
+    }
+
+    if (denseCell?.t === 'n' && typeof denseCell.v === 'number') {
       const parsedDate = this.parseExcelSerialDate(denseCell.v);
 
       if (parsedDate) {

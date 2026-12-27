@@ -48,12 +48,12 @@ export class ConfirmRegistryImportMappingDto {
 
   @ApiProperty({
     type: () => [RegistryImportMappingAssignmentDto],
-    maxItems: 15,
+    maxItems: 13,
     description:
       'Assignments for all Required fields. Extra source columns may be left unassigned.',
   })
   @IsArray()
-  @ArrayMaxSize(15)
+  @ArrayMaxSize(13)
   @ValidateNested({ each: true })
   @Type(() => RegistryImportMappingAssignmentDto)
   assignments: RegistryImportMappingAssignmentDto[];

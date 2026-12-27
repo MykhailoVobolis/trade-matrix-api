@@ -1,12 +1,18 @@
 import { createHash } from 'crypto';
+import { PayloadTooLargeException } from '@nestjs/common';
 import type { Request } from 'express';
 import type { StorageEngine } from 'multer';
 import {
   REGISTRY_IMPORT_MAX_FILE_SIZE_BYTES,
   REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES,
 } from './constants/registry-import.constants';
+import { rejectRegistryImportUpload } from './reject-registry-import-upload';
 
-type RequestUploadState = { receivedBytes: number; totalExceeded: boolean };
+type RequestUploadState = {
+  receivedBytes: number;
+  totalExceeded: boolean;
+  failure: PayloadTooLargeException | null;
+};
 type StoredUploadFile = Omit<Express.Multer.File, 'buffer'> & {
   buffer?: Buffer;
   contentHash: string;
@@ -23,7 +29,7 @@ export class BoundedMultipartStorage implements StorageEngine {
   ): void {
     let state = requestStates.get(request);
     if (!state) {
-      state = { receivedBytes: 0, totalExceeded: false };
+      state = { receivedBytes: 0, totalExceeded: false, failure: null };
       requestStates.set(request, state);
     }
 
@@ -42,6 +48,15 @@ export class BoundedMultipartStorage implements StorageEngine {
     };
 
     file.stream.on('data', (chunk: Buffer | string) => {
+      if (state.totalExceeded) {
+        canBuffer = false;
+        hashable = false;
+        chunks.length = 0;
+        finishWithError(
+          state.failure ?? new Error('The multipart request was aborted.'),
+        );
+        return;
+      }
       const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += data.length;
       state.receivedBytes += data.length;
@@ -53,8 +68,14 @@ export class BoundedMultipartStorage implements StorageEngine {
       }
       if (state.receivedBytes > REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES) {
         state.totalExceeded = true;
+        state.failure = new PayloadTooLargeException(
+          `The total upload size must not exceed ${REGISTRY_IMPORT_MAX_TOTAL_SIZE_BYTES} bytes.`,
+        );
         canBuffer = false;
         chunks.length = 0;
+        finishWithError(state.failure);
+        rejectRegistryImportUpload(request, state.failure);
+        return;
       }
       if (state.totalExceeded || exceedsFileLimit) {
         hashable = false;

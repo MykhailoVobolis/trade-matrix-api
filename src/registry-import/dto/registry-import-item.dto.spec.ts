@@ -1,6 +1,11 @@
 import { generateSchema } from '@nestjs/swagger';
+import { ConfirmRegistryImportMappingDto } from './confirm-registry-import-mapping.dto';
 import { RegistryImportItemDto } from './registry-import-item.dto';
-import { RegistryImportMappingDto } from './registry-import-mapping.dto';
+import {
+  RegistryImportMappingAssignmentResponseDto,
+  RegistryImportMappingDto,
+  RegistryImportMappingFieldDto,
+} from './registry-import-mapping.dto';
 
 describe('Registry import OpenAPI schemas', () => {
   it('declares nullable response values with their primitive schema types', () => {
@@ -38,5 +43,40 @@ describe('Registry import OpenAPI schemas', () => {
       nullable: true,
     });
     expect(schema.required).toContain('sheetName');
+  });
+
+  it('publishes only the 13 Required mapping targets in OpenAPI', () => {
+    const expectedFields = [
+      'sellerTaxNumber',
+      'sellerName',
+      'buyerRegionCode',
+      'buyerTaxNumber',
+      'buyerName',
+      'invoiceDate',
+      'itemDescription',
+      'uktzedCode',
+      'unitName',
+      'quantity',
+      'unitPriceActual',
+      'supplyAmountWithoutVat',
+      'vatAmount',
+    ];
+    const fieldSchema = generateSchema(RegistryImportMappingFieldDto).schema;
+    const assignmentSchema = generateSchema(
+      RegistryImportMappingAssignmentResponseDto,
+    ).schema;
+    const confirmationSchema = generateSchema(
+      ConfirmRegistryImportMappingDto,
+    ).schema;
+
+    expect(fieldSchema.properties?.field).toMatchObject({
+      enum: expectedFields,
+    });
+    expect(assignmentSchema.properties?.field).toMatchObject({
+      enum: expectedFields,
+    });
+    expect(confirmationSchema.properties?.assignments).toMatchObject({
+      maxItems: 13,
+    });
   });
 });
