@@ -1560,9 +1560,11 @@ export class SuppliersRepository {
       'record."buyer_name"',
     );
     const amountWithVatSql = this.amountWithVatSql();
-    const regionSql = this.buildResolvedRegionGroupSql(
-      'record."buyer_region_code"',
-    );
+    const regionSql = scope.filters.buyerRegionCodes.includes(
+      ANALYTICS_UNKNOWN_REGION_CODE,
+    )
+      ? this.buildRegionFilterValueSql('record."buyer_region_code"')
+      : this.buildResolvedRegionGroupSql('record."buyer_region_code"');
     const whereSql = this.buildBaseScopeSql(scope);
 
     return Prisma.sql`
@@ -1614,9 +1616,11 @@ export class SuppliersRepository {
       'record."buyer_name"',
     );
     const amountWithVatSql = this.amountWithVatSql();
-    const regionSql = this.buildResolvedRegionGroupSql(
-      'record."buyer_region_code"',
-    );
+    const regionSql = scope.filters.buyerRegionCodes.includes(
+      ANALYTICS_UNKNOWN_REGION_CODE,
+    )
+      ? this.buildRegionFilterValueSql('record."buyer_region_code"')
+      : this.buildResolvedRegionGroupSql('record."buyer_region_code"');
     const whereSql = this.buildBaseScopeSql(scope);
 
     return Prisma.sql`
