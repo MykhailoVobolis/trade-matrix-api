@@ -96,10 +96,10 @@
 
 Запропоновані моделі Prisma
 
-| Модель | Поля та обмеження |
-| --- | --- |
+| Модель               | Поля та обмеження                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------ |
 | `RegistrationPolicy` | фіксований singleton `id`, `mode` enum `RESTRICTED` / `OPEN` з default `RESTRICTED`, `updatedAt` |
-| `AllowedEmail` | `id`, унікальний нормалізований `email`, `createdAt` |
+| `AllowedEmail`       | `id`, унікальний нормалізований `email`, `createdAt`                                             |
 
 Міграція створює singleton у `RESTRICTED`. Після видалення дозволеної адреси акаунт і бізнес-дані залишаються. Додавати email чинного адміністратора в allowlist не потрібно. Адресу можна зберігати у списку як звичайний запис, але її видалення не скасовує роль адміністратора.
 
@@ -109,13 +109,13 @@
 
 Усі наведені endpoints вимагають чинну автентифікацію та поточну роль `ADMIN`.
 
-| Метод і шлях | Запит | Відповідь |
-| --- | --- | --- |
-| `GET /api/admin/registration-policy` | — | `200 { mode, updatedAt }` |
-| `PATCH /api/admin/registration-policy` | `{ mode: "RESTRICTED" \| "OPEN" }` | `200 { mode, updatedAt }` |
+| Метод і шлях                                   | Запит                                   | Відповідь                                                       |
+| ---------------------------------------------- | --------------------------------------- | --------------------------------------------------------------- |
+| `GET /api/admin/registration-policy`           | —                                       | `200 { mode, updatedAt }`                                       |
+| `PATCH /api/admin/registration-policy`         | `{ mode: "RESTRICTED" \| "OPEN" }`      | `200 { mode, updatedAt }`                                       |
 | `GET /api/admin/allowed-emails?page=1&limit=5` | page ≥ 1, limit 1..100; default limit 5 | `200 { items: [{ id, email, createdAt }], total, page, limit }` |
-| `POST /api/admin/allowed-emails` | `{ email }` | `201 { id, email, createdAt }` |
-| `DELETE /api/admin/allowed-emails/:id` | — | `200 { message }` |
+| `POST /api/admin/allowed-emails`               | `{ email }`                             | `201 { id, email, createdAt }`                                  |
+| `DELETE /api/admin/allowed-emails/:id`         | —                                       | `200 { message }`                                               |
 
 Сортування списку за `email ASC` забезпечує стабільну пагінацію. DTO перевіряють email, enum та межі пагінації. Swagger описує `400`, `401`, `403`, `404` і `409`, де вони застосовні. Анонімний запит отримує `401`, автентифікований `USER` — `403`.
 
