@@ -79,7 +79,7 @@ describe('RegistryImportRepository admission and worker fencing', () => {
   });
 
   it('refreshes an awaiting mapping policy without extending its original deadline', async () => {
-    const expiresAt = new Date('2026-12-27T12:30:00.000Z');
+    const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
     let updatedData: Record<string, unknown> | undefined;
     const update = jest.fn((args: { data: Record<string, unknown> }) => {
       updatedData = args.data;
