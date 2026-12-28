@@ -72,7 +72,11 @@ export class OverviewController {
   }
 
   @Get('filter-options')
-  @ApiOperation({ summary: 'Get paginated analytics filter options' })
+  @ApiOperation({
+    summary: 'Get paginated analytics filter options',
+    description:
+      'Returns options from all dates for canonical, non-excluded records belonging to the authenticated user. Other selected dimensions narrow the candidates; the requested dimension selection and date range do not. Buyer-region options include value "unknown" with label "Не визначено" when candidate records have a missing region code. Date query parameters remain validated for compatibility. Analytics results remain scoped to the selected date range.',
+  })
   @ApiOkResponse({ type: FilterOptionsResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
   getFilterOptions(

@@ -24,6 +24,7 @@ import { SuppliersTableQueryDto } from './dto/suppliers-table-query.dto';
 import { SuppliersTableResponseDto } from './dto/suppliers-table-response.dto';
 import { SuppliersRepository } from './suppliers.repository';
 import type {
+  SuppliersAnalyticsBaseScope,
   SuppliersAnalyticsComparisonMode,
   SuppliersAnalyticsTimeGrain,
 } from './types/suppliers.types';
@@ -57,7 +58,7 @@ export class SuppliersService {
     const scope = this.suppliersRepository.createBaseScope(user.userId, query);
     const resolved = this.resolveSuppliersContext(query);
 
-    if (!this.suppliersRepository.hasSelectedSuppliers(scope)) {
+    if (!this.hasSelectedSupplierOrRegion(scope)) {
       return Promise.resolve(this.buildEmptyDashboardResponse(query, resolved));
     }
 
@@ -146,7 +147,7 @@ export class SuppliersService {
     const sortDirection =
       query.sortDirection ?? SUPPLIERS_ANALYTICS_DEFAULT_TABLE_SORT_DIRECTION;
 
-    if (!this.suppliersRepository.hasSelectedSuppliers(scope)) {
+    if (!this.hasSelectedSupplierOrRegion(scope)) {
       return Promise.resolve({
         items: [],
         total: 0,
@@ -202,7 +203,7 @@ export class SuppliersService {
     const page = query.page ?? SUPPLIERS_ANALYTICS_DEFAULT_RANKINGS_PAGE;
     const limit = query.limit ?? SUPPLIERS_ANALYTICS_DEFAULT_RANKINGS_LIMIT;
 
-    if (!this.suppliersRepository.hasSelectedSuppliers(scope)) {
+    if (!this.hasSelectedSupplierOrRegion(scope)) {
       return {
         items: [],
         total: 0,
@@ -300,7 +301,8 @@ export class SuppliersService {
 
     if (
       query.dimension !== 'suppliers' &&
-      !this.suppliersRepository.hasSelectedSuppliers(scope)
+      query.dimension !== 'buyerRegions' &&
+      !this.hasSelectedSupplierOrRegion(scope)
     ) {
       return Promise.resolve({
         dimension: query.dimension,
@@ -337,7 +339,7 @@ export class SuppliersService {
     const sortBy = SUPPLIERS_ANALYTICS_DEFAULT_TABLE_SORT_FIELD;
     const sortDirection = SUPPLIERS_ANALYTICS_DEFAULT_TABLE_SORT_DIRECTION;
 
-    if (!this.suppliersRepository.hasSelectedSuppliers(scope)) {
+    if (!this.hasSelectedSupplierOrRegion(scope)) {
       return this.buildEmptyExportFile(fileName, format);
     }
 
@@ -891,6 +893,15 @@ export class SuppliersService {
       comparisonRange,
       timeGrain,
     };
+  }
+
+  private hasSelectedSupplierOrRegion(
+    scope: SuppliersAnalyticsBaseScope,
+  ): boolean {
+    return (
+      this.suppliersRepository.hasSelectedSuppliers(scope) ||
+      scope.filters.buyerRegionCodes.length > 0
+    );
   }
 
   private resolveDateRange(

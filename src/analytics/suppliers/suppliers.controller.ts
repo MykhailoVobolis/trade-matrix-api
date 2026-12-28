@@ -40,7 +40,7 @@ export class SuppliersController {
   @ApiOperation({
     summary: 'Get supplier-scoped analytics dashboard for the current tenant',
     description:
-      'Returns supplier analytics only in the scope of the authenticated user. userId is never accepted from query params.',
+      'Returns supplier analytics only in the scope of the authenticated user. A selected supplier or buyerRegionCodes is required; a region-only selection returns all matching supplier operations. userId is never accepted from query params.',
   })
   @ApiOkResponse({ type: SuppliersResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
@@ -55,7 +55,7 @@ export class SuppliersController {
   @ApiOperation({
     summary: 'Get paginated supplier operations table for the current tenant',
     description:
-      'Returns an aggregated supplier-scoped table only for the authenticated user tenant. Pagination and sorting are fully server-side.',
+      'Returns an aggregated supplier-scoped table only for the authenticated user tenant. A selected supplier or buyerRegionCodes is required; a region-only selection returns all matching operations. Pagination and sorting are fully server-side.',
   })
   @ApiOkResponse({ type: SuppliersTableResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
@@ -69,6 +69,8 @@ export class SuppliersController {
   @Get('suppliers/rankings')
   @ApiOperation({
     summary: 'Get paginated supplier rankings for the selected dimension',
+    description:
+      'Rankings require a selected supplier or buyerRegionCodes for every dimension. Company and region selections intersect with all other filters and the selected date range. Existing sorting and pagination apply.',
   })
   @ApiOkResponse({ type: SuppliersRankingsResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
@@ -83,7 +85,7 @@ export class SuppliersController {
   @ApiOperation({
     summary: 'Get supplier analytics filter options for the current tenant',
     description:
-      'Returns paginated filter options in the scope of the authenticated user. Non-supplier dimensions are intended to cascade from selected suppliers.',
+      'Returns options from all dates for canonical, non-excluded records belonging to the authenticated user. Supplier and buyer-region options are always available; buyer, product, and UKTZED options require a selected supplier or buyerRegionCodes. Buyer-region options include value "unknown" with label "Не визначено" when candidate records have a missing region code. Other selected dimensions narrow the candidates; the requested dimension selection and date range do not. Date query parameters remain validated for compatibility; analytics results remain scoped to the selected date range.',
   })
   @ApiOkResponse({ type: SuppliersFilterOptionsResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
@@ -98,7 +100,7 @@ export class SuppliersController {
   @ApiOperation({
     summary: 'Export supplier analytics report for the current tenant',
     description:
-      'Exports aggregated supplier analytics rows only for the authenticated user tenant using the same filter contract as the UI.',
+      'Exports aggregated supplier analytics rows only for the authenticated user tenant using the same filter contract as the UI. A selected supplier or buyerRegionCodes is required. CSV/XLSX exports include all matching rows under the company, region, other filters and selected date range, without pagination.',
   })
   @ApiProduces(
     'text/csv',

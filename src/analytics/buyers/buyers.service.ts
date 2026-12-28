@@ -24,6 +24,7 @@ import { BuyersTableQueryDto } from './dto/buyers-table-query.dto';
 import { BuyersTableResponseDto } from './dto/buyers-table-response.dto';
 import { BuyersRepository } from './buyers.repository';
 import type {
+  BuyersAnalyticsBaseScope,
   BuyersAnalyticsComparisonMode,
   BuyersAnalyticsTimeGrain,
 } from './types/buyers.types';
@@ -57,7 +58,7 @@ export class BuyersService {
     const scope = this.buyersRepository.createBaseScope(user.userId, query);
     const resolved = this.resolveBuyersContext(query);
 
-    if (!this.buyersRepository.hasSelectedBuyers(scope)) {
+    if (!this.hasSelectedBuyerOrRegion(scope)) {
       return Promise.resolve(this.buildEmptyDashboardResponse(query, resolved));
     }
 
@@ -159,7 +160,7 @@ export class BuyersService {
     const sortDirection =
       query.sortDirection ?? BUYERS_ANALYTICS_DEFAULT_TABLE_SORT_DIRECTION;
 
-    if (!this.buyersRepository.hasSelectedBuyers(scope)) {
+    if (!this.hasSelectedBuyerOrRegion(scope)) {
       return Promise.resolve({
         items: [],
         total: 0,
@@ -215,7 +216,7 @@ export class BuyersService {
     const page = query.page ?? BUYERS_ANALYTICS_DEFAULT_RANKINGS_PAGE;
     const limit = query.limit ?? BUYERS_ANALYTICS_DEFAULT_RANKINGS_LIMIT;
 
-    if (!this.buyersRepository.hasSelectedBuyers(scope)) {
+    if (!this.hasSelectedBuyerOrRegion(scope)) {
       return {
         items: [],
         total: 0,
@@ -309,7 +310,8 @@ export class BuyersService {
 
     if (
       query.dimension !== 'buyers' &&
-      !this.buyersRepository.hasSelectedBuyers(scope)
+      query.dimension !== 'buyerRegions' &&
+      !this.hasSelectedBuyerOrRegion(scope)
     ) {
       return Promise.resolve({
         dimension: query.dimension,
@@ -346,7 +348,7 @@ export class BuyersService {
     const sortBy = BUYERS_ANALYTICS_DEFAULT_TABLE_SORT_FIELD;
     const sortDirection = BUYERS_ANALYTICS_DEFAULT_TABLE_SORT_DIRECTION;
 
-    if (!this.buyersRepository.hasSelectedBuyers(scope)) {
+    if (!this.hasSelectedBuyerOrRegion(scope)) {
       return this.buildEmptyExportFile(fileName, format);
     }
 
@@ -877,6 +879,13 @@ export class BuyersService {
       comparisonRange,
       timeGrain,
     };
+  }
+
+  private hasSelectedBuyerOrRegion(scope: BuyersAnalyticsBaseScope): boolean {
+    return (
+      this.buyersRepository.hasSelectedBuyers(scope) ||
+      scope.filters.buyerRegionCodes.length > 0
+    );
   }
 
   private resolveDateRange(
