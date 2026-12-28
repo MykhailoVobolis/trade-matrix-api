@@ -1,4 +1,8 @@
 import { RegistryImportStatus } from '@prisma/client';
+import {
+  REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS,
+  REGISTRY_IMPORT_PERSISTENCE_TRANSACTION_OPTIONS,
+} from './constants/registry-import.constants';
 import { RegistryImportRepository } from './registry-import.repository';
 
 type RepositoryInternals = {
@@ -55,6 +59,10 @@ describe('RegistryImportRepository admission and worker fencing', () => {
         ],
       },
     });
+    expect(prisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      REGISTRY_IMPORT_PERSISTENCE_TRANSACTION_OPTIONS,
+    );
   });
 
   it('bounds mapping expiry work and scopes request-triggered cleanup to one user', async () => {
@@ -130,6 +138,10 @@ describe('RegistryImportRepository admission and worker fencing', () => {
       },
     });
     expect(updatedData).not.toHaveProperty('mappingExpiresAt');
+    expect(prisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS,
+    );
   });
 
   it('reports expiry when cleanup wins a legacy mapping policy refresh race', async () => {
@@ -295,6 +307,12 @@ describe('RegistryImportRepository admission and worker fencing', () => {
           return Promise.resolve(record);
         }),
       },
+      registryImportPayload: {
+        create: jest.fn((args: { data: Record<string, unknown> }) => {
+          calls.push('create-payload');
+          return Promise.resolve(args.data);
+        }),
+      },
     };
     const prisma = {
       $transaction: jest.fn((work: (tx: typeof transaction) => unknown) =>
@@ -321,10 +339,17 @@ describe('RegistryImportRepository admission and worker fencing', () => {
       'expired-check',
       'duplicate-check',
       'create',
+      'create-payload',
     ]);
-    expect(createdData).toMatchObject({
-      payload: { create: { content: Uint8Array.from(content) } },
+    expect(createdData).not.toHaveProperty('payload');
+    expect(transaction.registryImportPayload.create).toHaveBeenCalledWith({
+      data: { importId: record.id, content: Uint8Array.from(content) },
+      select: { importId: true },
     });
+    expect(prisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS,
+    );
   });
 
   it('keeps identical content hashes independent across user accounts', async () => {
@@ -576,6 +601,10 @@ describe('RegistryImportRepository admission and worker fencing', () => {
       data: input,
       skipDuplicates: true,
     });
+    expect(prisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      REGISTRY_IMPORT_PERSISTENCE_TRANSACTION_OPTIONS,
+    );
   });
 
   it('limits canonical candidates to completed imports and the current finalizing import', async () => {
@@ -807,6 +836,10 @@ describe('RegistryImportRepository admission and worker fencing', () => {
     expect(outcome).toBe('expired');
     expect(calls).toEqual(['import-metadata', 'file-lock']);
     expect(transaction.registryImport.update).not.toHaveBeenCalled();
+    expect(prisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS,
+    );
   });
 
   it('takes the same file-hash lock before confirming a mapping', async () => {

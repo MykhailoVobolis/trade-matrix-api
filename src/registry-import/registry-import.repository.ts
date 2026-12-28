@@ -1,8 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma, RegistryImport, RegistryImportStatus } from '@prisma/client';
 import {
+  REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS,
   REGISTRY_IMPORT_INSERT_BATCH_SIZE,
   REGISTRY_IMPORT_MAPPING_EXPIRY_BATCH_SIZE,
+  REGISTRY_IMPORT_PERSISTENCE_TRANSACTION_OPTIONS,
   REGISTRY_IMPORT_RECONCILIATION_TRANSACTION_OPTIONS,
 } from './constants/registry-import.constants';
 import { PrismaService } from '../prisma/prisma.service';
@@ -103,16 +105,15 @@ export class RegistryImportRepository {
         return { record, duplicate: true };
       }
 
-      const record = await tx.registryImport.create({
-        data: {
-          ...data,
-          ...(content
-            ? { payload: { create: { content: Uint8Array.from(content) } } }
-            : {}),
-        },
-      });
+      const record = await tx.registryImport.create({ data });
+      if (content) {
+        await tx.registryImportPayload.create({
+          data: { importId: record.id, content: Uint8Array.from(content) },
+          select: { importId: true },
+        });
+      }
       return { record, duplicate: false };
-    });
+    }, REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS);
   }
 
   createImport(data: CreateRegistryImportInput) {
@@ -347,7 +348,7 @@ export class RegistryImportRepository {
         },
       });
       return true;
-    });
+    }, REGISTRY_IMPORT_PERSISTENCE_TRANSACTION_OPTIONS);
   }
 
   async saveMappingAnalysis(
@@ -471,7 +472,7 @@ export class RegistryImportRepository {
         },
       });
       return 'updated';
-    });
+    }, REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS);
   }
 
   async refreshAwaitingMappingPolicy(
@@ -537,7 +538,7 @@ export class RegistryImportRepository {
         },
       });
       return 'refreshed';
-    });
+    }, REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS);
   }
 
   async createRecordsForAttempt(
@@ -563,7 +564,7 @@ export class RegistryImportRepository {
       if (data.length)
         await tx.registryRecord.createMany({ data, skipDuplicates: true });
       return true;
-    });
+    }, REGISTRY_IMPORT_PERSISTENCE_TRANSACTION_OPTIONS);
   }
 
   async finalizeAttempt(
@@ -666,8 +667,9 @@ export class RegistryImportRepository {
   }
 
   async expireMapping(importId: string, now: Date): Promise<boolean> {
-    return this.prisma.$transaction((tx) =>
-      this.expireMappingInTransaction(tx, importId, now),
+    return this.prisma.$transaction(
+      (tx) => this.expireMappingInTransaction(tx, importId, now),
+      REGISTRY_IMPORT_PERSISTENCE_TRANSACTION_OPTIONS,
     );
   }
 

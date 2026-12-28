@@ -211,6 +211,90 @@ describe('RegistryImportService mapping TTL configuration', () => {
   );
 });
 
+describe('RegistryImportService upload admission', () => {
+  const user = {
+    userId: 'user-1',
+    email: 'user@example.test',
+    sessionId: 'session-1',
+    role: 'USER',
+  } as const;
+
+  it('enqueues only after the parent and payload transaction commits', async () => {
+    let commitAdmission: (value: unknown) => void = () => {};
+    const committed = new Promise((resolve) => {
+      commitAdmission = resolve;
+    });
+    const repository = {
+      createImportWithPayloadUnlessDuplicate: jest
+        .fn()
+        .mockReturnValue(committed),
+    };
+    const queue = {
+      getJob: jest.fn().mockResolvedValue(null),
+      add: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new RegistryImportService(
+      repository as never,
+      queue as never,
+    );
+    const file: UploadedRegistryImportFile = {
+      originalname: 'registry.csv',
+      buffer: Buffer.from('header\nvalue'),
+      size: 12,
+      contentHash: 'file-hash',
+      exceedsFileLimit: false,
+    };
+    const upload = service.uploadFiles(user, [file]);
+
+    expect(queue.add).not.toHaveBeenCalled();
+    commitAdmission({
+      duplicate: false,
+      record: {
+        id: 'import-1',
+        originalFileName: 'registry.csv',
+        status: PrismaRegistryImportStatus.queued,
+        fileSizeBytes: BigInt(file.size),
+        rowCount: 0,
+        errorMessage: null,
+        createdAt: new Date(),
+        startedAt: null,
+        finishedAt: null,
+        mappingRevision: 0,
+      },
+    });
+
+    await upload;
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    expect(file.buffer).toBeUndefined();
+  });
+
+  it('does not enqueue a file whose admission transaction rolls back', async () => {
+    const repository = {
+      createImportWithPayloadUnlessDuplicate: jest
+        .fn()
+        .mockRejectedValue(new Error('payload write failed')),
+    };
+    const queue = { getJob: jest.fn(), add: jest.fn() };
+    const service = new RegistryImportService(
+      repository as never,
+      queue as never,
+    );
+    const file: UploadedRegistryImportFile = {
+      originalname: 'registry.csv',
+      buffer: Buffer.from('header\nvalue'),
+      size: 12,
+      contentHash: 'file-hash',
+      exceedsFileLimit: false,
+    };
+
+    await expect(service.uploadFiles(user, [file])).rejects.toThrow(
+      'payload write failed',
+    );
+    expect(queue.add).not.toHaveBeenCalled();
+    expect(file.buffer).toBeUndefined();
+  });
+});
+
 describe('RegistryImportService duplicate reporting', () => {
   const queue = { add: jest.fn() } as never;
 

@@ -74,9 +74,13 @@ export class RegistryImportProcessor
     if (job) {
       this.logger.error(
         `Registry import job ${job.data.importId} failed: ${error.message}`,
+        error.stack,
       );
     } else {
-      this.logger.error(`Registry import worker failed: ${error.message}`);
+      this.logger.error(
+        `Registry import worker failed: ${error.message}`,
+        error.stack,
+      );
     }
   }
 
