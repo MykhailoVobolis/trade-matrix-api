@@ -5,6 +5,11 @@ export const REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION = '2';
 export const REGISTRY_IMPORT_MAPPING_EXPIRY_BATCH_SIZE = 100;
 export const REGISTRY_IMPORT_UPLOAD_RECEIVE_TIMEOUT_MS = 5 * 60 * 1000;
 export const REGISTRY_IMPORT_INSERT_BATCH_SIZE = 1000;
+// Reconciliation includes all batches and advisory-lock waits in one atomic unit.
+export const REGISTRY_IMPORT_RECONCILIATION_TRANSACTION_OPTIONS = {
+  maxWait: 10_000,
+  timeout: 120_000,
+} as const;
 export const REGISTRY_IMPORT_QUEUE_ATTEMPTS = 3;
 export const REGISTRY_IMPORT_QUEUE_BACKOFF_MS = 5000;
 export const REGISTRY_IMPORT_JOB_TIMEOUT_MS = 30 * 60 * 1000;

@@ -3,6 +3,7 @@ import { Prisma, RegistryImport, RegistryImportStatus } from '@prisma/client';
 import {
   REGISTRY_IMPORT_INSERT_BATCH_SIZE,
   REGISTRY_IMPORT_MAPPING_EXPIRY_BATCH_SIZE,
+  REGISTRY_IMPORT_RECONCILIATION_TRANSACTION_OPTIONS,
 } from './constants/registry-import.constants';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -149,12 +150,14 @@ export class RegistryImportRepository {
     operationFingerprints: string[],
   ): Promise<void> {
     if (operationFingerprints.length === 0) return;
-    await this.prisma.$transaction((tx) =>
-      this.reconcileCanonicalRecordsInTransaction(
-        tx,
-        userId,
-        operationFingerprints,
-      ),
+    await this.prisma.$transaction(
+      (tx) =>
+        this.reconcileCanonicalRecordsInTransaction(
+          tx,
+          userId,
+          operationFingerprints,
+        ),
+      REGISTRY_IMPORT_RECONCILIATION_TRANSACTION_OPTIONS,
     );
   }
 
@@ -605,7 +608,7 @@ export class RegistryImportRepository {
       });
       await tx.registryImportPayload.deleteMany({ where: { importId } });
       return true;
-    });
+    }, REGISTRY_IMPORT_RECONCILIATION_TRANSACTION_OPTIONS);
   }
 
   async failAttempt(
@@ -659,7 +662,7 @@ export class RegistryImportRepository {
       });
       await tx.registryImportPayload.deleteMany({ where: { importId } });
       return true;
-    });
+    }, REGISTRY_IMPORT_RECONCILIATION_TRANSACTION_OPTIONS);
   }
 
   async expireMapping(importId: string, now: Date): Promise<boolean> {
@@ -826,7 +829,7 @@ export class RegistryImportRepository {
         undefined,
         true,
       );
-    });
+    }, REGISTRY_IMPORT_RECONCILIATION_TRANSACTION_OPTIONS);
   }
 
   private clearedMappingData(): Prisma.RegistryImportUpdateManyMutationInput {

@@ -854,3 +854,79 @@ describe('RegistryImportRepository admission and worker fencing', () => {
     expect(calls).toEqual(['import-metadata', 'file-lock', 'row-lock']);
   });
 });
+
+describe('RegistryImportRepository reconciliation transaction budget', () => {
+  it('fences finalization and completes all batches before marking complete and deleting payload', async () => {
+    const events: string[] = [];
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        {
+          processing_attempt_id: 'attempt',
+          status: RegistryImportStatus.processing,
+        },
+      ]),
+      $executeRaw: jest.fn().mockImplementation(() => {
+        events.push('reconcile');
+        return Promise.resolve(1);
+      }),
+      registryImport: {
+        update: jest.fn().mockImplementation(() => {
+          events.push('complete');
+          return Promise.resolve({});
+        }),
+      },
+      registryImportPayload: {
+        deleteMany: jest.fn().mockImplementation(() => {
+          events.push('payload');
+          return Promise.resolve({ count: 1 });
+        }),
+      },
+    };
+    const transaction = jest.fn(
+      (work: (client: typeof tx) => Promise<boolean>) => work(tx),
+    );
+    const repository = new RegistryImportRepository({
+      $transaction: transaction,
+    } as never);
+    const fingerprints = Array.from({ length: 2001 }, (_, i) => `hash-${i}`);
+    await expect(
+      repository.finalizeAttempt(
+        'import',
+        'user',
+        'attempt',
+        2001,
+        fingerprints,
+      ),
+    ).resolves.toBe(true);
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), {
+      maxWait: 10_000,
+      timeout: 120_000,
+    });
+    // One advisory lock and two statements per 1000-key batch.
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(7);
+    expect(events.slice(-2)).toEqual(['complete', 'payload']);
+    expect(tx.registryImport.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not complete or clear the payload when reconciliation fails', async () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([
+        {
+          processing_attempt_id: 'attempt',
+          status: RegistryImportStatus.processing,
+        },
+      ]),
+      $executeRaw: jest.fn().mockRejectedValue(new Error('database timeout')),
+      registryImport: { update: jest.fn() },
+      registryImportPayload: { deleteMany: jest.fn() },
+    };
+    const repository = new RegistryImportRepository({
+      $transaction: (work: (client: typeof tx) => Promise<boolean>) => work(tx),
+    } as never);
+    await expect(
+      repository.finalizeAttempt('import', 'user', 'attempt', 1, ['hash']),
+    ).rejects.toThrow('database timeout');
+    expect(tx.registryImport.update).not.toHaveBeenCalled();
+    expect(tx.registryImportPayload.deleteMany).not.toHaveBeenCalled();
+  });
+});
