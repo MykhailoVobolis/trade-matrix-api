@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { buildProductNameSearchSql } from '../product-filter-search.util';
 import {
   ANALYTICS_REGION_DICTIONARY,
   ANALYTICS_UNKNOWN_REGION_CODE,
@@ -756,10 +757,32 @@ export class BuyersRepository {
     items: Array<{ value: string; label: string }>;
     total: number;
   }> {
+    const filters = { ...scope.filters };
+
+    switch (dimension) {
+      case 'buyers':
+        filters.buyerTaxNumbers = [];
+        break;
+      case 'suppliers':
+        filters.supplierTaxNumbers = [];
+        break;
+      case 'products':
+        filters.products = [];
+        break;
+      case 'uktzed':
+        filters.uktzedValues = [];
+        break;
+      case 'buyerRegions':
+        filters.buyerRegionCodes = [];
+        break;
+    }
+
+    const optionsScope: BuyersAnalyticsBaseScope = { ...scope, filters };
+
     switch (dimension) {
       case 'buyers':
         return this.getEntityFilterOptions(
-          scope,
+          optionsScope,
           options,
           'buyer',
           false,
@@ -767,18 +790,18 @@ export class BuyersRepository {
         );
       case 'suppliers':
         return this.getEntityFilterOptions(
-          scope,
+          optionsScope,
           options,
           'supplier',
           true,
-          true,
+          false,
         );
       case 'products':
-        return this.getProductFilterOptions(scope, options);
+        return this.getProductFilterOptions(optionsScope, options);
       case 'uktzed':
-        return this.getUktzedFilterOptions(scope, options);
+        return this.getUktzedFilterOptions(optionsScope, options);
       case 'buyerRegions':
-        return this.getBuyerRegionFilterOptions(scope, options);
+        return this.getBuyerRegionFilterOptions(optionsScope, options);
     }
   }
 
@@ -922,9 +945,12 @@ export class BuyersRepository {
     items: Array<{ value: string; label: string }>;
     total: number;
   }> {
-    const whereSql = this.buildBaseScopeSql(scope);
+    const whereSql = this.buildBaseScopeSql(scope, { includeDateRange: false });
     const outputProductSql = this.buildOutputProductSql();
-    const search = this.normalizeText(options.search)?.toLowerCase() ?? null;
+    const productNameSearchSql = buildProductNameSearchSql(
+      Prisma.sql`grouped.value`,
+      options.search,
+    );
     const offset = (options.page - 1) * options.limit;
 
     const rows = await this.prisma.$queryRaw<
@@ -942,11 +968,7 @@ export class BuyersRepository {
       filtered AS (
         SELECT grouped.value AS value
         FROM grouped
-        WHERE ${
-          search
-            ? Prisma.sql`LOWER(COALESCE(grouped.value, '')) LIKE ${`%${search}%`}`
-            : Prisma.sql`TRUE`
-        }
+        WHERE ${productNameSearchSql}
       ),
       paginated AS (
         SELECT
@@ -989,7 +1011,7 @@ export class BuyersRepository {
     items: Array<{ value: string; label: string }>;
     total: number;
   }> {
-    const whereSql = this.buildBaseScopeSql(scope);
+    const whereSql = this.buildBaseScopeSql(scope, { includeDateRange: false });
     const outputUktzedSql = this.buildOutputUktzedSql();
     const search = this.normalizeText(options.search)?.toLowerCase() ?? null;
     const offset = (options.page - 1) * options.limit;
@@ -1056,7 +1078,7 @@ export class BuyersRepository {
     items: Array<{ value: string; label: string }>;
     total: number;
   }> {
-    const whereSql = this.buildBaseScopeSql(scope);
+    const whereSql = this.buildBaseScopeSql(scope, { includeDateRange: false });
     const offset = (options.page - 1) * options.limit;
     const search = this.normalizeText(options.search)?.toLowerCase() ?? null;
 
@@ -1067,10 +1089,9 @@ export class BuyersRepository {
       }>
     >(Prisma.sql`
       WITH grouped AS (
-        SELECT DISTINCT ${this.buildResolvedRegionGroupSql('record."buyer_region_code"')} AS region_code
+        SELECT DISTINCT ${this.buildRegionFilterValueSql('record."buyer_region_code"')} AS region_code
         FROM "RegistryRecord" AS record
         WHERE ${whereSql}
-          AND ${this.buildResolvedRegionGroupSql('record."buyer_region_code"')} IS NOT NULL
       ),
       mapped AS (
         SELECT grouped.region_code AS region_code
@@ -1548,9 +1569,11 @@ export class BuyersRepository {
       'record."seller_name"',
     );
     const amountWithVatSql = this.amountWithVatSql();
-    const regionSql = this.buildResolvedRegionGroupSql(
-      'record."buyer_region_code"',
-    );
+    const regionSql = scope.filters.buyerRegionCodes.includes(
+      ANALYTICS_UNKNOWN_REGION_CODE,
+    )
+      ? this.buildRegionFilterValueSql('record."buyer_region_code"')
+      : this.buildResolvedRegionGroupSql('record."buyer_region_code"');
     const whereSql = this.buildBaseScopeSql(scope);
 
     return Prisma.sql`
@@ -1602,9 +1625,11 @@ export class BuyersRepository {
       'record."seller_name"',
     );
     const amountWithVatSql = this.amountWithVatSql();
-    const regionSql = this.buildResolvedRegionGroupSql(
-      'record."buyer_region_code"',
-    );
+    const regionSql = scope.filters.buyerRegionCodes.includes(
+      ANALYTICS_UNKNOWN_REGION_CODE,
+    )
+      ? this.buildRegionFilterValueSql('record."buyer_region_code"')
+      : this.buildResolvedRegionGroupSql('record."buyer_region_code"');
     const whereSql = this.buildBaseScopeSql(scope);
 
     return Prisma.sql`
@@ -1815,7 +1840,7 @@ export class BuyersRepository {
     if (scope.filters.buyerRegionCodes.length > 0) {
       conditions.push(
         this.buildSqlEqualsAnyCondition(
-          this.buildResolvedRegionGroupSql('record."buyer_region_code"'),
+          this.buildRegionFilterValueSql('record."buyer_region_code"'),
           scope.filters.buyerRegionCodes,
         ),
       );
@@ -1923,6 +1948,13 @@ export class BuyersRepository {
         ELSE ${ANALYTICS_UNKNOWN_REGION_CODE}
       END
     `;
+  }
+
+  private buildRegionFilterValueSql(column: string): Prisma.Sql {
+    return Prisma.sql`COALESCE(
+      ${this.buildResolvedRegionGroupSql(column)},
+      ${ANALYTICS_UNKNOWN_REGION_CODE}
+    )`;
   }
 
   private resolveRegionCodeCaseSql(column: string): Prisma.Sql {

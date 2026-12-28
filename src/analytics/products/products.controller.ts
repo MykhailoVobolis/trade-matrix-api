@@ -83,7 +83,7 @@ export class ProductsController {
   @ApiOperation({
     summary: 'Get product analytics filter options for the current tenant',
     description:
-      'Returns paginated filter options in the scope of the authenticated user. Secondary dimensions cascade from selected products and/or UKTZED.',
+      'Returns options from all dates for canonical, non-excluded records belonging to the authenticated user. Other selected dimensions narrow the candidates; the requested dimension selection and date range do not. Buyer-region options include value "unknown" with label "Не визначено" when candidate records have a missing region code. Date query parameters remain validated for compatibility. Existing service prerequisites for secondary dimensions remain in effect; analytics results remain scoped to the selected date range.',
   })
   @ApiOkResponse({ type: ProductsFilterOptionsResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })

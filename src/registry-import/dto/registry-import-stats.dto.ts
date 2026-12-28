@@ -11,6 +11,9 @@ export class RegistryImportStatsDto {
   queuedCount: number;
 
   @ApiProperty({ example: 1 })
+  awaitingMappingCount: number;
+
+  @ApiProperty({ example: 1 })
   failedCount: number;
 
   @ApiProperty({ example: 8 })

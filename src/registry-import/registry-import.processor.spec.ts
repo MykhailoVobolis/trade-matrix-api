@@ -22,6 +22,7 @@ describe('RegistryImportProcessor', () => {
       data: {
         importId: 'import-1',
         userId: 'user-1',
+        mappingRevision: 0,
       },
       attemptsMade,
     }) as Job<RegistryImportJobData>;
@@ -37,10 +38,14 @@ describe('RegistryImportProcessor', () => {
 
     await processor.process(createJob(0));
 
-    expect(service.processQueuedImport).toHaveBeenCalledWith({
-      importId: 'import-1',
-      userId: 'user-1',
-    });
+    expect(service.processQueuedImport).toHaveBeenCalledWith(
+      {
+        importId: 'import-1',
+        userId: 'user-1',
+        mappingRevision: 0,
+      },
+      expect.any(String),
+    );
   });
 
   it('does not process an import that is already finished', async () => {
@@ -75,6 +80,7 @@ describe('RegistryImportProcessor', () => {
 
     expect(service.markQueueJobFailed).toHaveBeenCalledWith(
       'import-1',
+      expect.any(String),
       'Failed to parse or persist the spreadsheet file after all retry attempts.',
     );
   });

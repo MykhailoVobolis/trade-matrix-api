@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, IsString, Min } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
@@ -10,6 +10,22 @@ import type { SuppliersAnalyticsFilterOptionDimension } from '../types/suppliers
 import { SuppliersBaseQueryDto } from './suppliers-base-query.dto';
 
 export class SuppliersFilterOptionsQueryDto extends SuppliersBaseQueryDto {
+  @ApiPropertyOptional({ example: '2026-01-01' })
+  @Transform(({ value }) => {
+    const normalizedValue: unknown = value;
+    return normalizedValue === '' ? undefined : normalizedValue;
+  })
+  @IsOptional()
+  declare dateFrom: string;
+
+  @ApiPropertyOptional({ example: '2026-12-31' })
+  @Transform(({ value }) => {
+    const normalizedValue: unknown = value;
+    return normalizedValue === '' ? undefined : normalizedValue;
+  })
+  @IsOptional()
+  declare dateTo: string;
+
   @ApiProperty({
     example: 'suppliers',
     enum: SUPPLIERS_ANALYTICS_FILTER_OPTION_DIMENSIONS,

@@ -1,0 +1,13 @@
+# Registry import rollout: durable payloads and 13-field fingerprints
+
+This release changes the job payload while retaining the `registry-imports` queue name. Legacy workers keep uploaded file bytes in process memory; the new worker expects PostgreSQL payloads and mapping revisions. Do not run old and new workers against the queue simultaneously.
+
+1. Stop accepting registry upload HTTP requests at the ingress/UI. Keep the old application and worker processes running so their in-memory file payloads remain available.
+2. Allow old waiting, delayed/retrying and active jobs to finish on the old workers. Inspect BullMQ counts and RegistryImport metadata: no legacy queued/processing imports or waiting/delayed/active/paused/waiting-children jobs may remain. Do not delete or purge jobs to achieve this condition. Stop unrelated producers or schedulers from enqueueing more legacy work during the drain.
+3. Resolve failed/stalled legacy imports before proceeding. If the old process has already stopped and its file bytes are lost, the user must reupload; PostgreSQL migrations cannot reconstruct those bytes. Do not start the new worker while legacy queued work remains.
+4. Once drained, stop the old processes. Apply the reviewed migrations using the normal deployment procedure, then start the new application/workers. Migration application requires separate operator authorization.
+5. Verify startup recovery, mapping revision jobs and persisted payload availability with a new test import before reopening uploads. Observe completion, saved/duplicate counts and mapping expiry. Existing expired/failed imports are not repaired by clearing the queue.
+
+The duplicate-cleanup migration removes duplicates from later completed imports within each user/fingerprint group. Review its impact and backup procedure before applying it. Existing hashes are not backfilled to the new 13-field format; the agreed test rollout uses a clean account/dataset and reuploads source files. Do not perform data cleanup on behalf of users as part of deployment verification.
+
+Reconciliation transactions (finalization, failure cleanup, standalone reconciliation and deletion) have an explicit 120-second execution budget, including row/advisory-lock waits, and a 10-second connection acquisition budget. This preserves atomic commit/rollback and avoids the former implicit five-second deadline. It is a bounded operational budget, not a guarantee for arbitrary database sizes. Measure representative imports and contention before release; do not increase global Prisma timeouts or change reconciliation rules to work around slow queries without investigation.

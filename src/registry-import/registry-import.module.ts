@@ -7,6 +7,7 @@ import { RegistryImportRepository } from './registry-import.repository';
 import { REGISTRY_IMPORT_QUEUE_NAME } from './registry-import.queue';
 import { RegistryImportProcessor } from './registry-import.processor';
 import { RegistryImportService } from './registry-import.service';
+import { RegistryImportUploadAdmissionInterceptor } from './registry-import-upload-admission.interceptor';
 
 @Module({
   imports: [
@@ -49,6 +50,7 @@ import { RegistryImportService } from './registry-import.service';
     RegistryImportRepository,
     RegistryImportService,
     RegistryImportProcessor,
+    RegistryImportUploadAdmissionInterceptor,
   ],
 })
 export class RegistryImportModule {}

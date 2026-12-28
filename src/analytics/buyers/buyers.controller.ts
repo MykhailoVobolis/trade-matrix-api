@@ -40,7 +40,7 @@ export class BuyersController {
   @ApiOperation({
     summary: 'Get buyer-scoped analytics dashboard for the current tenant',
     description:
-      'Returns buyer analytics only in the scope of the authenticated user. userId is never accepted from query params.',
+      'Returns buyer analytics only in the scope of the authenticated user. A selected buyer or buyerRegionCodes is required; a region-only selection returns all matching buyer operations. userId is never accepted from query params.',
   })
   @ApiOkResponse({ type: BuyersResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
@@ -55,7 +55,7 @@ export class BuyersController {
   @ApiOperation({
     summary: 'Get paginated buyer operations table for the current tenant',
     description:
-      'Returns an aggregated buyer-scoped table only for the authenticated user tenant. Pagination and sorting are fully server-side.',
+      'Returns an aggregated buyer-scoped table only for the authenticated user tenant. A selected buyer or buyerRegionCodes is required; a region-only selection returns all matching operations. Pagination and sorting are fully server-side.',
   })
   @ApiOkResponse({ type: BuyersTableResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
@@ -69,6 +69,8 @@ export class BuyersController {
   @Get('buyers/rankings')
   @ApiOperation({
     summary: 'Get paginated buyer page rankings for the selected dimension',
+    description:
+      'Rankings require a selected buyer or buyerRegionCodes for every dimension. Company and region selections intersect with all other filters and the selected date range. Existing sorting and pagination apply.',
   })
   @ApiOkResponse({ type: BuyersRankingsResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
@@ -83,7 +85,7 @@ export class BuyersController {
   @ApiOperation({
     summary: 'Get buyer analytics filter options for the current tenant',
     description:
-      'Returns paginated filter options in the scope of the authenticated user. Non-buyer dimensions cascade from selected buyers.',
+      'Returns options from all dates for canonical, non-excluded records belonging to the authenticated user. Buyer and buyer-region options are always available; supplier, product, and UKTZED options require a selected buyer or buyerRegionCodes. Buyer-region options include value "unknown" with label "Не визначено" when candidate records have a missing region code. Other selected dimensions narrow the candidates; the requested dimension selection and date range do not. Date query parameters remain validated for compatibility; analytics results remain scoped to the selected date range.',
   })
   @ApiOkResponse({ type: BuyersFilterOptionsResponseDto })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid access token' })
@@ -98,7 +100,7 @@ export class BuyersController {
   @ApiOperation({
     summary: 'Export buyer analytics report for the current tenant',
     description:
-      'Exports aggregated buyer analytics rows only for the authenticated user tenant using the same filter contract as the UI.',
+      'Exports aggregated buyer analytics rows only for the authenticated user tenant using the same filter contract as the UI. A selected buyer or buyerRegionCodes is required. CSV/XLSX exports include all matching rows under the company, region, other filters and selected date range, without pagination.',
   })
   @ApiProduces(
     'text/csv',
