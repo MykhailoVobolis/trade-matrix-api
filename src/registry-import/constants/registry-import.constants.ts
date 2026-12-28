@@ -5,6 +5,16 @@ export const REGISTRY_IMPORT_MAPPING_DICTIONARY_VERSION = '2';
 export const REGISTRY_IMPORT_MAPPING_EXPIRY_BATCH_SIZE = 100;
 export const REGISTRY_IMPORT_UPLOAD_RECEIVE_TIMEOUT_MS = 5 * 60 * 1000;
 export const REGISTRY_IMPORT_INSERT_BATCH_SIZE = 1000;
+// Admission can write the full 20 MiB payload while holding the content-hash lock.
+export const REGISTRY_IMPORT_ADMISSION_TRANSACTION_OPTIONS = {
+  maxWait: 10_000,
+  timeout: 180_000,
+} as const;
+// Fenced batches write at most 1000 indexed rows per transaction.
+export const REGISTRY_IMPORT_PERSISTENCE_TRANSACTION_OPTIONS = {
+  maxWait: 10_000,
+  timeout: 30_000,
+} as const;
 // Reconciliation includes all batches and advisory-lock waits in one atomic unit.
 export const REGISTRY_IMPORT_RECONCILIATION_TRANSACTION_OPTIONS = {
   maxWait: 10_000,
